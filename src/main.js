@@ -1,16 +1,20 @@
 import './ui/styles.css';
 import * as THREE from 'three';
 import { createStateStore } from './core/stateStore.js';
+import { createIotBridge } from './core/iotBridge.js';
 import { createDigitalTwinScene } from './scene/createScene.js';
+import { createSpatialAudio } from './scene/spatialAudio.js';
 import { createSpatialHud } from './vr/spatialHud.js';
 import { createVrManager } from './vr/vrManager.js';
 import { createCardboardManager } from './vr/cardboardManager.js';
 import { createHudController } from './ui/hudController.js';
 import { createWasdController } from './utils/wasdController.js';
+import { createFirstPersonController } from './utils/firstPersonController.js';
 
 /**
- * Application Bootstrap: connects Reactive StateStore, Three.js Scene,
- * Desktop WASD + 3D Pointer Interaction, WebXR VR, Cardboard Gaze VR, and Web HUD.
+ * Application Bootstrap (v2): connects Reactive StateStore, Three.js Scene,
+ * Thermal & Airflow Overlay, Spatial 3D Audio, Desktop WASD & First-Person Walk,
+ * WebXR VR (Parabolic Teleport + Comfort Vignette), Cardboard Gaze VR, Live IoT Bridge & Web HUD.
  */
 function initApp() {
   const canvasHost = document.getElementById('canvas-host');
@@ -21,9 +25,16 @@ function initApp() {
 
   const store = createStateStore();
   const twin = createDigitalTwinScene(canvasHost);
+  const spatialAudio = createSpatialAudio({
+    camera: twin.camera,
+    appliances: twin.appliances,
+  });
+
+  store.onSoundEvent((kind) => spatialAudio.playEffect(kind));
 
   let vrManager;
   let cardboardManager;
+  let firstPersonController;
 
   const spatialHud = createSpatialHud(twin.scene, store, {
     onAdjustHeight: (delta) => {
@@ -36,7 +47,30 @@ function initApp() {
     camera: twin.camera,
     controls: twin.controls,
     cameraAnimator: twin.cameraAnimator,
-    isDisabled: () => Boolean(vrManager?.isActive() || cardboardManager?.isActive()),
+    isDisabled: () =>
+      Boolean(vrManager?.isActive() || cardboardManager?.isActive() || firstPersonController?.isActive()),
+  });
+
+  firstPersonController = createFirstPersonController({
+    camera: twin.camera,
+    controls: twin.controls,
+    domElement: twin.renderer.domElement,
+    wasdController,
+    onStateChange: (active) => store.setFirstPerson(active),
+  });
+
+  const iotBridge = createIotBridge({
+    onSensorData: (parsed, raw) => {
+      store.applyIotSensorReading(parsed, raw.slice(0, 42));
+    },
+    onStatusChange: (status, error) => {
+      store.setIotStatus(status, error);
+      if (status === 'connected') {
+        hud.showToast('เชื่อมต่อเซ็นเซอร์ IoT จริงสำเร็จแล้ว', 'info');
+      } else if (status === 'error' && error) {
+        hud.showToast(error, 'error');
+      }
+    },
   });
 
   function activateDevice(deviceId) {
@@ -52,6 +86,12 @@ function initApp() {
         break;
       case 'floorFan':
         store.toggleFloorFan();
+        break;
+      case 'curtains':
+        store.toggleCurtains();
+        break;
+      case 'balconyDoor':
+        store.toggleBalconyDoor();
         break;
       case 'sensor':
         hud.switchTab('sensors');
@@ -69,14 +109,32 @@ function initApp() {
 
   const hud = createHudController({
     store,
-    onCameraPreset: (preset) => twin.cameraAnimator.flyTo(preset),
+    onCameraPreset: (preset) => {
+      if (firstPersonController.isActive()) firstPersonController.exit();
+      twin.cameraAnimator.flyTo(preset);
+    },
     onEnterWebXR: () => {
+      if (firstPersonController.isActive()) firstPersonController.exit();
       if (cardboardManager.isActive()) cardboardManager.exit();
       vrManager.enterVR();
     },
     onToggleCardboard: () => {
+      if (firstPersonController.isActive()) firstPersonController.exit();
       cardboardManager.toggle();
     },
+    onToggleFirstPerson: (forceState) => {
+      if (cardboardManager.isActive()) cardboardManager.exit();
+      if (forceState === false) firstPersonController.exit();
+      else firstPersonController.toggle();
+    },
+    onToggleAudio: () => {
+      const next = !store.getState().ui.audioEnabled;
+      spatialAudio.setEnabled(next);
+      store.setAudioEnabled(next);
+      hud.showToast(next ? 'เปิดเสียงรอบทิศทาง 3D แล้ว' : 'ปิดเสียงแล้ว', 'info');
+    },
+    onIotConnect: (cfg) => iotBridge.connect(cfg),
+    onIotDisconnect: () => iotBridge.disconnect(),
   });
 
   vrManager = createVrManager({
@@ -106,7 +164,6 @@ function initApp() {
     onNotify: (msg, variant) => hud.showToast(msg, variant),
   });
 
-  // Check WebXR hardware availability gracefully
   vrManager.checkSupport().then((supported) => {
     hud.setWebXrStatus(supported);
   });
@@ -123,7 +180,7 @@ function initApp() {
   let pointerDownPos = { x: 0, y: 0 };
 
   function getDeviceTooltipInfo(deviceId, state) {
-    const { devices, sensors } = state;
+    const { devices, environment, sensors } = state;
     if (deviceId === 'lights') {
       return {
         text: `ไฟนีออนเพดาน • ${devices.lights.on ? `เปิด (${devices.lights.brightness}%)` : 'ปิดอยู่'}`,
@@ -150,6 +207,20 @@ function initApp() {
         text: `พัดลมตั้งพื้น • ${devices.floorFan.on ? `เบอร์ ${devices.floorFan.speed}` : 'ปิดอยู่'}`,
         color: '#2dd4bf',
         hint: 'คลิกเพื่อสลับ',
+      };
+    }
+    if (deviceId === 'curtains') {
+      return {
+        text: `ผ้าม่านหน้าต่าง • ${environment.curtainsOpen ? 'เปิดม่านรับแสง' : 'ปิดม่านกันแดด'}`,
+        color: '#f59e0b',
+        hint: 'คลิกเพื่อเปิด/ปิด',
+      };
+    }
+    if (deviceId === 'balconyDoor') {
+      return {
+        text: `ประตูระเบียง • ${environment.balconyDoorOpen ? 'เปิดระบายอากาศ' : 'ปิดอยู่'}`,
+        color: '#38bdf8',
+        hint: 'คลิกเพื่อเลื่อนเปิด/ปิด',
       };
     }
     if (deviceId === 'sensor') {
@@ -190,7 +261,7 @@ function initApp() {
   }
 
   twin.renderer.domElement.addEventListener('pointermove', (e) => {
-    if (cardboardManager.isActive() || vrManager.isActive()) {
+    if (cardboardManager.isActive() || vrManager.isActive() || firstPersonController.isActive()) {
       tooltipEl.hidden = true;
       return;
     }
@@ -235,9 +306,9 @@ function initApp() {
   });
 
   twin.renderer.domElement.addEventListener('pointerup', (e) => {
-    if (cardboardManager.isActive() || vrManager.isActive()) return;
+    if (cardboardManager.isActive() || vrManager.isActive() || firstPersonController.isActive()) return;
     const moveDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-    if (moveDist > 6) return; // Ignore orbit drags
+    if (moveDist > 6) return;
 
     updatePointerCoords(e);
     const hit = raycastDesktop();
@@ -253,10 +324,13 @@ function initApp() {
     }
   });
 
-  // Subscribe UI & Spatial HUD to store updates
+  // Subscribe UI, Lighting, Thermal View & Spatial HUD to store updates
   store.subscribe((state) => {
     hud.render(state);
-    twin.updateTimeOfDayLighting(state.sensors.timeMinutes);
+    twin.updateTimeOfDayLighting(state.sensors.timeMinutes, state.environment.curtainsOpen);
+    if (state.ui.thermalView) {
+      twin.thermalOverlay.forceRefresh(state);
+    }
     if (!vrManager.isActive() && !cardboardManager.isActive()) {
       spatialHud.setVisible(state.ui.showSpatialHud);
     }
@@ -265,7 +339,7 @@ function initApp() {
     }
   });
 
-  // Expose debug handle for automated E2E inspection without polluting app logic
+  // Expose debug handle for automated E2E inspection
   window.__DIGITAL_TWIN__ = {
     store,
     camera: twin.camera,
@@ -282,7 +356,6 @@ function initApp() {
     const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
     lastTime = now;
 
-    // Step thermal simulation at ~4Hz to keep DOM smooth and responsive
     simAccum += dt;
     if (simAccum >= 0.25) {
       store.tick(simAccum);
@@ -291,12 +364,18 @@ function initApp() {
 
     const state = store.getState();
     twin.appliances.update(state, dt);
+    twin.updateEnvironment(state, dt);
+    twin.thermalOverlay.update(state, dt);
+    spatialAudio.update(state, dt);
 
     if (vrManager.isActive()) {
       vrManager.update(dt);
       twin.renderer.render(twin.scene, twin.camera);
     } else if (cardboardManager.isActive()) {
       cardboardManager.updateAndRender(dt);
+    } else if (firstPersonController.isActive()) {
+      firstPersonController.update(dt);
+      twin.renderer.render(twin.scene, twin.camera);
     } else {
       wasdController.update(dt);
       twin.cameraAnimator.update(dt);

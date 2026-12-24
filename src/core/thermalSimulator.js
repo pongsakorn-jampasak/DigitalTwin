@@ -1,6 +1,7 @@
 /**
  * Thermal & Environmental Simulator for a Thai Studio Room.
  * Models diurnal outdoor temperature curve, AC cooling power, fan convective effect,
+ * daytime solar gain through curtains, natural ventilation through the balcony door,
  * and relative humidity dynamics.
  */
 
@@ -22,7 +23,6 @@ export function clamp(value, min, max) {
  */
 export function getOutdoorAmbientTemp(timeMinutes) {
   const hours = (((timeMinutes % 1440) + 1440) % 1440) / 60;
-  // Cosine wave peaking at 14.5h (2:30 PM), trough at 2.5h–5h
   const rad = ((hours - 14.5) / 24) * Math.PI * 2;
   const baseline = 29.5;
   const amplitude = 5.0;
@@ -33,43 +33,35 @@ export function getOutdoorAmbientTemp(timeMinutes) {
  * Get human-readable Thai sky phase label from timeMinutes.
  *
  * @param {number} timeMinutes
- * @returns {{ phase: string, label: string }}
+ * @returns {{ phase: string, label: string, dayFactor: number }}
  */
 export function getSkyPhase(timeMinutes) {
-  const h = ((((timeMinutes % 1440) + 1440) % 1440) / 60);
-  if (h >= 5.5 && h < 9.5) return { phase: 'morning', label: 'เช้า • แสงแดดอ่อน' };
-  if (h >= 9.5 && h < 16.5) return { phase: 'day', label: 'กลางวัน • แสงธรรมชาติ' };
-  if (h >= 16.5 && h < 19.0) return { phase: 'evening', label: 'เย็น • แสงอาทิตย์อัสดง' };
-  return { phase: 'night', label: 'กลางคืน • ท้องฟ้ามืด' };
+  const h = (((timeMinutes % 1440) + 1440) % 1440) / 60;
+  const dayFactor = Math.max(0, Math.sin(((h - 6) / 12) * Math.PI));
+  if (h >= 5.5 && h < 9.5) return { phase: 'morning', label: 'เช้า • แสงแดดอ่อน', dayFactor };
+  if (h >= 9.5 && h < 16.5) return { phase: 'day', label: 'กลางวัน • แสงธรรมชาติ', dayFactor };
+  if (h >= 16.5 && h < 19.0) return { phase: 'evening', label: 'เย็น • แสงอาทิตย์อัสดง', dayFactor };
+  return { phase: 'night', label: 'กลางคืน • ท้องฟ้ามืด', dayFactor };
 }
 
 /**
  * Step the thermal simulation forward by deltaSeconds (real wall time).
- *
- * @param {object} params
- * @param {number} params.temperature - Current indoor temp (°C)
- * @param {number} params.humidity - Current indoor humidity (%)
- * @param {number} params.timeMinutes - Current simulated clock minutes
- * @param {object} params.devices - Current device states (ac, ceilingFan, floorFan, lights)
- * @param {number} params.speedMultiplier - Simulation speed (1, 5, 20)
- * @param {boolean} params.thermalPhysics - Whether AC/fans affect room temperature
- * @param {number} params.deltaSeconds - Frame delta time in seconds
- * @returns {{ temperature: number, humidity: number, timeMinutes: number, ambientTemp: number, thermalRatePerMin: number }}
  */
 export function stepThermalSimulation({
   temperature,
   humidity,
   timeMinutes,
-  devices,
+  devices = {},
+  environment = {},
   speedMultiplier = 1,
   thermalPhysics = true,
   deltaSeconds = 1,
 }) {
-  const dt = Math.max(0, Math.min(deltaSeconds, 2)); // Guard against large tab-switch jumps
-  // At 1x speed: 1 real second = 1 simulated minute (fast enough to observe smoothly)
+  const dt = Math.max(0, Math.min(deltaSeconds, 2));
   const simMinutes = dt * speedMultiplier;
   const nextTimeMinutes = (timeMinutes + simMinutes) % 1440;
   const ambientTemp = getOutdoorAmbientTemp(nextTimeMinutes);
+  const { dayFactor } = getSkyPhase(nextTimeMinutes);
 
   if (!thermalPhysics) {
     return {
@@ -78,28 +70,36 @@ export function stepThermalSimulation({
       timeMinutes: nextTimeMinutes,
       ambientTemp,
       thermalRatePerMin: 0,
+      simMinutes,
     };
   }
 
-  // Passive heat transfer toward outdoor ambient temperature
-  const insulationFactor = 0.018; // °C per sim-min per °C difference
+  const curtainsOpen = Boolean(environment.curtainsOpen);
+  const balconyDoorOpen = Boolean(environment.balconyDoorOpen);
+
+  // Passive heat transfer toward outdoor ambient (much faster natural ventilation if balcony door is open!)
+  const insulationFactor = balconyDoorOpen ? 0.085 : 0.018;
   let dTempPerMin = (ambientTemp - temperature) * insulationFactor;
 
-  // Lights add a tiny amount of internal heat
+  // Tropical solar radiation gain through the 2 corner windows during daytime
+  if (dayFactor > 0.05) {
+    dTempPerMin += (curtainsOpen ? 0.095 : 0.014) * dayFactor;
+  }
+
+  // Lights add mild internal heat
   if (devices.lights?.on) {
     dTempPerMin += 0.008;
   }
 
-  // AC actively pulls indoor temperature toward targetTemp
+  // AC actively pulls indoor temperature toward targetTemp (reduced efficiency if balcony door is open!)
   if (devices.ac?.on) {
     const acTarget = devices.ac.targetTemp ?? 24;
     const diffToTarget = acTarget - temperature;
+    const acEfficiency = balconyDoorOpen ? 0.45 : 1.0;
     if (diffToTarget < 0) {
-      // Cooling power proportional to gap, capped at -0.35°C / sim-min
-      dTempPerMin += Math.max(-0.35, diffToTarget * 0.09 - 0.04);
+      dTempPerMin += Math.max(-0.35, diffToTarget * 0.09 - 0.04) * acEfficiency;
     } else {
-      // Maintain near target
-      dTempPerMin += diffToTarget * 0.03;
+      dTempPerMin += diffToTarget * 0.03 * acEfficiency;
     }
   }
 
@@ -114,12 +114,12 @@ export function stepThermalSimulation({
 
   const nextTemp = clamp(temperature + dTempPerMin * simMinutes, TEMP_MIN, TEMP_MAX);
 
-  // Humidity responds to AC dehumidification vs ambient humidity (~62% day, ~72% night)
+  // Humidity responds to AC dehumidification vs ambient humidity
   const ambientHumidity = ambientTemp > 30 ? 55 : 68;
-  let dHumidPerMin = (ambientHumidity - humidity) * 0.02;
+  const humidCoupling = balconyDoorOpen ? 0.075 : 0.02;
+  let dHumidPerMin = (ambientHumidity - humidity) * humidCoupling;
   if (devices.ac?.on) {
-    // Air conditioners dehumidify toward ~45%
-    dHumidPerMin += (45 - humidity) * 0.06;
+    dHumidPerMin += (45 - humidity) * (balconyDoorOpen ? 0.025 : 0.06);
   }
   const nextHumidity = clamp(humidity + dHumidPerMin * simMinutes, HUMIDITY_MIN, HUMIDITY_MAX);
 
@@ -129,5 +129,6 @@ export function stepThermalSimulation({
     timeMinutes: nextTimeMinutes,
     ambientTemp,
     thermalRatePerMin: Number(dTempPerMin.toFixed(3)),
+    simMinutes,
   };
 }

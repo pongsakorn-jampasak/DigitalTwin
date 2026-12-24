@@ -137,3 +137,66 @@ export function readThumbstickAxes(gamepad, deadzone = 0.18) {
   const y = Math.abs(rawY) > deadzone ? rawY : 0;
   return { x, y };
 }
+
+/**
+ * Compute a ballistic parabolic teleport arc from a VR controller pose
+ * until it intersects the room floor (y <= floorY).
+ * Makes aiming over furniture (bed/desk/chair) effortless in VR.
+ *
+ * @param {THREE.Vector3} origin
+ * @param {THREE.Vector3} direction - Normalized ray direction
+ * @param {object} [options]
+ * @returns {{ points: THREE.Vector3[], hitFloor: boolean, landingPoint: { x: number, y: number, z: number } | null }}
+ */
+export function computeParabolicArc(
+  origin,
+  direction,
+  {
+    initialSpeed = 4.5,
+    gravity = -9.8,
+    steps = 24,
+    stepTime = 0.045,
+    floorY = 0,
+    bounds = VR_WALK_BOUNDS,
+  } = {}
+) {
+  const points = [origin.clone()];
+  const vx = direction.x * initialSpeed;
+  const vy = direction.y * initialSpeed;
+  const vz = direction.z * initialSpeed;
+
+  let prev = origin.clone();
+  for (let i = 1; i <= steps; i++) {
+    const t = i * stepTime;
+    const x = origin.x + vx * t;
+    const y = origin.y + vy * t + 0.5 * gravity * t * t;
+    const z = origin.z + vz * t;
+
+    if (y <= floorY) {
+      // Linearly interpolate exact floor crossing between prev and current sample
+      const frac = Math.max(0, Math.min(1, (prev.y - floorY) / Math.max(1e-5, prev.y - y)));
+      const lx = prev.x + (x - prev.x) * frac;
+      const lz = prev.z + (z - prev.z) * frac;
+      const insideBounds =
+        lx >= bounds.minX - 0.35 &&
+        lx <= bounds.maxX + 0.35 &&
+        lz >= bounds.minZ - 0.35 &&
+        lz <= bounds.maxZ + 0.35;
+
+      const clamped = clampToRoomWalkBounds(lx, lz, bounds);
+      const hitPt = new THREE.Vector3(clamped.x, floorY + 0.02, clamped.z);
+      points.push(hitPt);
+      return {
+        points,
+        hitFloor: insideBounds,
+        landingPoint: insideBounds ? { x: clamped.x, y: floorY, z: clamped.z } : null,
+      };
+    }
+
+    const pt = new THREE.Vector3(x, y, z);
+    points.push(pt);
+    prev = pt;
+  }
+
+  return { points, hitFloor: false, landingPoint: null };
+}

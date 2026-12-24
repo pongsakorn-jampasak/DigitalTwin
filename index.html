@@ -25,7 +25,28 @@
         <span class="tooltip-hint" id="tooltip-hint">คลิกเพื่อสลับ</span>
       </div>
 
-      <!-- Cardboard Gaze Dwell Overlay (visible only in Cardboard / Mobile VR mode) -->
+      <!-- Thermal Scale Legend (visible only when Thermal View is active) -->
+      <div id="thermal-legend" class="thermal-legend" aria-label="แถบสเกลอุณหภูมิความร้อน" hidden>
+        <div class="thermal-legend-head">
+          <span>Thermal &amp; Airflow Overlay</span>
+          <span class="mono">18°C – 36°C+</span>
+        </div>
+        <div class="thermal-bar" aria-hidden="true"></div>
+        <div class="thermal-ticks mono">
+          <span>18°C เย็น</span>
+          <span>24°C สบาย</span>
+          <span>30°C อุ่น</span>
+          <span>36°C ร้อน</span>
+        </div>
+      </div>
+
+      <!-- First-Person Walk Banner (visible only in First-Person mode) -->
+      <div id="fp-banner" class="fp-banner" hidden>
+        <span>โหมดเดินบุคคลที่หนึ่ง (1.62m) • คลิก/ลากเพื่อหัน • WASD เดิน • ESC ออก</span>
+        <button type="button" id="btn-exit-fp" class="glass-btn glass-btn--danger">ออก</button>
+      </div>
+
+      <!-- Cardboard Gaze Dwell Overlay -->
       <div id="cardboard-overlay" class="cardboard-overlay" hidden>
         <div class="cardboard-reticle cardboard-reticle--left" aria-hidden="true">
           <svg viewBox="0 0 40 40">
@@ -40,7 +61,7 @@
           </svg>
         </div>
         <div class="cardboard-topbar">
-          <span class="cardboard-status" id="cardboard-status">โหมด Cardboard VR • จ้องปุ่ม 1.2 วิ เพื่อสั่งงาน</span>
+          <span class="cardboard-status" id="cardboard-status">Cardboard VR • จ้อง 1.2 วิ เพื่อกด/เดิน</span>
           <button type="button" id="btn-gyro-permission" class="glass-btn glass-btn--accent" hidden>
             เปิดใช้ Gyroscope
           </button>
@@ -71,6 +92,10 @@
             <span class="metric-label">HUMID</span>
             <strong class="metric-value mono" id="hud-humidity">58%</strong>
           </div>
+          <div class="metric-chip metric-chip--hide-sm" title="กำลังไฟฟ้าที่ใช้ปัจจุบัน">
+            <span class="metric-label">POWER</span>
+            <strong class="metric-value mono" id="hud-watts">190W</strong>
+          </div>
           <div class="metric-chip" title="เวลาจำลอง">
             <span class="metric-label">TIME</span>
             <strong class="metric-value mono" id="hud-time">14:00</strong>
@@ -90,7 +115,7 @@
       </header>
 
       <!-- Top-Right Action & VR Bar -->
-      <nav class="action-bar" id="action-bar" aria-label="Camera and VR Controls">
+      <nav class="action-bar" id="action-bar" aria-label="Camera, Modes, and VR Controls">
         <div class="camera-group" role="group" aria-label="มุมกล้องลัด">
           <button type="button" class="icon-pill is-active" data-camera="overview" title="มุมมองทั้งห้อง (1)">
             ทั้งห้อง
@@ -107,6 +132,33 @@
         </div>
 
         <div class="vr-group">
+          <button
+            type="button"
+            id="btn-thermal-view"
+            class="action-btn action-btn--icon-only"
+            aria-pressed="false"
+            title="ภาพความร้อน 3D &amp; ทิศทางลม (T)"
+          >
+            <span class="btn-icon" data-icon="flame"></span>
+          </button>
+          <button
+            type="button"
+            id="btn-first-person"
+            class="action-btn action-btn--icon-only"
+            aria-pressed="false"
+            title="โหมดเดินบุคคลที่หนึ่ง (V)"
+          >
+            <span class="btn-icon" data-icon="walk"></span>
+          </button>
+          <button
+            type="button"
+            id="btn-audio-toggle"
+            class="action-btn action-btn--icon-only"
+            aria-pressed="false"
+            title="เปิด/ปิดเสียงรอบทิศทาง 3D (M)"
+          >
+            <span class="btn-icon" id="audio-toggle-icon" data-icon="volumeOff"></span>
+          </button>
           <button type="button" id="btn-webxr" class="action-btn" title="เข้าโหมด WebXR สำหรับแว่น VR">
             <span class="btn-icon" data-icon="vr"></span>
             <span class="btn-label" id="webxr-label">WebXR VR</span>
@@ -135,7 +187,7 @@
       <aside id="control-drawer" class="control-drawer" aria-label="Digital Twin Control Panel">
         <div class="drawer-handle" id="drawer-handle" aria-hidden="true"></div>
 
-        <div class="drawer-tabs" role="tablist" aria-label="หมวดการควบคุม">
+        <div class="drawer-tabs drawer-tabs--4" role="tablist" aria-label="หมวดการควบคุม">
           <button
             type="button"
             class="drawer-tab is-active"
@@ -172,14 +224,26 @@
             <span class="tab-icon" data-icon="cpu"></span>
             <span>อัตโนมัติ</span>
           </button>
+          <button
+            type="button"
+            class="drawer-tab"
+            role="tab"
+            id="tab-btn-iot"
+            aria-selected="false"
+            aria-controls="panel-iot"
+            data-tab="iot"
+          >
+            <span class="tab-icon" data-icon="wifi"></span>
+            <span>IoT</span>
+          </button>
         </div>
 
         <div class="drawer-body">
-          <!-- TAB 1: DEVICES -->
+          <!-- TAB 1: DEVICES & ROOM ENVIRONMENT -->
           <section id="panel-devices" class="tab-panel is-active" role="tabpanel" aria-labelledby="tab-btn-devices">
             <div class="section-header">
-              <span class="section-title">อุปกรณ์ในห้อง</span>
-              <span class="section-hint" id="control-mode-hint">คลิกโมเดลใน 3D เพื่อสลับได้</span>
+              <span class="section-title">อุปกรณ์ไฟฟ้าในห้อง</span>
+              <span class="section-hint">คลิก 3D หรือสวิตช์ผนังได้</span>
             </div>
 
             <div class="device-stack">
@@ -322,16 +386,56 @@
               </article>
             </div>
 
+            <!-- Interactive Room Environment: Curtains & Balcony Door -->
+            <div class="env-section">
+              <div class="section-header">
+                <span class="section-title">สิ่งแวดล้อมห้อง (มีผลต่อความร้อน)</span>
+              </div>
+              <div class="env-grid">
+                <button type="button" id="toggle-curtains" class="env-card" aria-pressed="false">
+                  <span class="env-icon" data-icon="curtain"></span>
+                  <span class="env-title">ผ้าม่านหน้าต่าง</span>
+                  <span class="env-state" id="status-curtains">ปิดม่าน (กันแดด)</span>
+                </button>
+                <button type="button" id="toggle-balcony" class="env-card" aria-pressed="false">
+                  <span class="env-icon" data-icon="door"></span>
+                  <span class="env-title">ประตูระเบียง</span>
+                  <span class="env-state" id="status-balcony">ปิดอยู่</span>
+                </button>
+              </div>
+            </div>
+
             <div class="vr-tablet-toggle-row">
               <label class="checkbox-label">
                 <input type="checkbox" id="toggle-spatial-hud" />
                 <span>แสดงแผงควบคุมลอย 3D ในห้อง (พรีวิวโหมด VR)</span>
               </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="toggle-thermal-checkbox" />
+                <span>เปิดภาพความร้อน 3D &amp; เส้นกระแสลม (T)</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="toggle-vr-vignette" checked />
+                <span>VR Comfort Vignette (ลดเวียนหัวเวลาเดินด้วยจอย)</span>
+              </label>
             </div>
           </section>
 
-          <!-- TAB 2: SENSORS & SIMULATION -->
+          <!-- TAB 2: SENSORS, SCENARIOS & ENERGY -->
           <section id="panel-sensors" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-sensors" hidden>
+            <!-- 1-Click Scenario Presets -->
+            <div class="scenario-block">
+              <div class="section-header">
+                <span class="section-title">สถานการณ์จำลองลัด</span>
+              </div>
+              <div class="scenario-grid" role="group" aria-label="เลือกสถานการณ์จำลอง">
+                <button type="button" class="scenario-chip" data-scenario="summer">เมษา 38°C</button>
+                <button type="button" class="scenario-chip" data-scenario="rainy">ฝนตก 23°C</button>
+                <button type="button" class="scenario-chip" data-scenario="sleep">โหมดนอน</button>
+                <button type="button" class="scenario-chip" data-scenario="away">ไม่อยู่ห้อง</button>
+              </div>
+            </div>
+
             <div class="sim-toolbar">
               <button type="button" id="btn-sim-play" class="sim-btn is-active" aria-pressed="true">
                 <span class="btn-icon" data-icon="pause" id="sim-play-icon"></span>
@@ -349,10 +453,65 @@
                 <span class="section-title">แนวโน้มอุณหภูมิห้อง</span>
                 <span class="mono sparkline-now" id="sparkline-now">28.0°C</span>
               </div>
-              <canvas id="temp-sparkline" width="280" height="72" aria-label="กราฟอุณหภูมิย้อนหลัง"></canvas>
+              <canvas id="temp-sparkline" width="280" height="68" aria-label="กราฟอุณหภูมิย้อนหลัง"></canvas>
               <div class="sparkline-legend">
                 <span>ภายนอก: <strong class="mono" id="val-ambient-temp">31.5°C</strong></span>
-                <span>สถานะความร้อน: <strong id="val-thermal-delta">กำลังเย็นลง</strong></span>
+                <span>ความร้อน: <strong id="val-thermal-delta">คงที่</strong></span>
+              </div>
+            </div>
+
+            <!-- Real-time Energy & Cost Meter -->
+            <div class="energy-card" id="energy-card">
+              <div class="energy-head">
+                <div class="energy-title-row">
+                  <span class="btn-icon energy-bolt" data-icon="bolt"></span>
+                  <span class="section-title">มิเตอร์ไฟ &amp; ประมาณการค่าไฟ</span>
+                </div>
+                <span class="savings-pill mono" id="val-energy-savings">ประหยัด 80%</span>
+              </div>
+
+              <div class="energy-metrics-grid">
+                <div class="energy-stat">
+                  <span class="energy-label">กำลังไฟ</span>
+                  <strong class="mono energy-val" id="val-energy-watts">190 W</strong>
+                </div>
+                <div class="energy-stat">
+                  <span class="energy-label">ใช้สะสม</span>
+                  <strong class="mono energy-val" id="val-energy-kwh">0.00 kWh</strong>
+                </div>
+                <div class="energy-stat">
+                  <span class="energy-label">เฉลี่ย/วัน</span>
+                  <strong class="mono energy-val" id="val-energy-daily">฿31.9</strong>
+                </div>
+                <div class="energy-stat">
+                  <span class="energy-label">เฉลี่ย/เดือน</span>
+                  <strong class="mono energy-val" id="val-energy-monthly">฿958</strong>
+                </div>
+              </div>
+
+              <div class="energy-rate-row">
+                <label for="input-energy-rate">ค่าไฟ (฿/หน่วย)</label>
+                <div class="rate-controls">
+                  <button type="button" class="rate-chip" data-rate="4.2">4.2</button>
+                  <button type="button" class="rate-chip is-active" data-rate="7">7.0</button>
+                  <input
+                    type="number"
+                    id="input-energy-rate"
+                    class="num-input num-input--sm mono"
+                    min="1"
+                    max="25"
+                    step="0.1"
+                    value="7.0"
+                  />
+                </div>
+              </div>
+
+              <div class="energy-actions">
+                <button type="button" id="btn-export-csv" class="ghost-btn ghost-btn--sm">
+                  <span class="btn-icon" data-icon="download"></span>
+                  <span>Export CSV</span>
+                </button>
+                <button type="button" id="btn-reset-energy" class="link-btn">รีเซ็ตมิเตอร์</button>
               </div>
             </div>
 
@@ -418,7 +577,7 @@
 
             <label class="checkbox-label">
               <input type="checkbox" id="toggle-thermal-physics" checked />
-              <span>เปิด Thermal Feedback (แอร์/พัดลมลดอุณหภูมิจริง)</span>
+              <span>เปิด Thermal Feedback (แอร์/พัดลม/ม่าน/ระเบียง)</span>
             </label>
           </section>
 
@@ -472,7 +631,7 @@
               <p id="rules-error" class="form-error" role="alert" hidden></p>
 
               <div class="form-actions">
-                <button type="submit" class="primary-btn" id="btn-save-rules">บันทึกเกณฑ์</button>
+                <button type="submit" class="primary-btn" id="btn-save-rules">บันทึกเกณฑ์ (จำค่าไว้)</button>
                 <button type="button" class="ghost-btn" id="btn-reset-rules">ค่าเริ่มต้น</button>
               </div>
             </form>
@@ -485,11 +644,85 @@
               <ul id="decision-log" class="decision-log" aria-live="polite"></ul>
             </div>
           </section>
+
+          <!-- TAB 4: LIVE IOT BRIDGE (MQTT WSS / WEBSOCKET + ESP32) -->
+          <section id="panel-iot" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-iot" hidden>
+            <div class="iot-status-card">
+              <div>
+                <span class="section-title">สถานะการเชื่อมต่อเซ็นเซอร์</span>
+                <p class="iot-status-sub" id="iot-last-msg">กำลังใช้ข้อมูลจำลอง (Simulation)</p>
+              </div>
+              <span class="iot-pill iot-pill--disconnected mono" id="iot-status-pill">SIMULATION</span>
+            </div>
+
+            <form id="iot-form" class="rules-form" novalidate>
+              <div class="rule-row">
+                <label>โปรโตคอล</label>
+                <div class="seg-control" id="iot-protocol-group" role="group" aria-label="โปรโตคอล IoT">
+                  <button type="button" class="seg-btn is-active" data-protocol="mqtt">MQTT (WSS)</button>
+                  <button type="button" class="seg-btn" data-protocol="ws">WebSocket</button>
+                </div>
+              </div>
+
+              <div class="field-stack">
+                <label class="sub-label" for="iot-url">Broker / WebSocket URL (รองรับ HTTPS/WSS)</label>
+                <input
+                  type="url"
+                  id="iot-url"
+                  class="text-input mono"
+                  value="wss://broker.hivemq.com:8884/mqtt"
+                  placeholder="wss://broker.hivemq.com:8884/mqtt"
+                />
+              </div>
+
+              <div class="field-stack" id="iot-topic-row">
+                <label class="sub-label" for="iot-topic">MQTT Topic</label>
+                <input
+                  type="text"
+                  id="iot-topic"
+                  class="text-input mono"
+                  value="studio-twin-304/sensors"
+                  placeholder="studio-twin-304/sensors"
+                />
+              </div>
+
+              <p id="iot-error" class="form-error" role="alert" hidden></p>
+
+              <div class="form-actions">
+                <button type="submit" class="primary-btn" id="btn-iot-connect">เชื่อมต่อเซ็นเซอร์จริง</button>
+                <button type="button" class="ghost-btn" id="btn-iot-disconnect" hidden>ตัดการเชื่อมต่อ</button>
+              </div>
+            </form>
+
+            <!-- Mock Sensor JSON Test Injector -->
+            <div class="mock-iot-box">
+              <span class="section-title">ทดสอบยิง JSON Payload จากเซ็นเซอร์</span>
+              <div class="mock-iot-row">
+                <input
+                  type="text"
+                  id="iot-mock-payload"
+                  class="text-input mono"
+                  value='{"temperature": 31.8, "humidity": 64}'
+                  aria-label="JSON Payload ทดสอบ"
+                />
+                <button type="button" id="btn-iot-inject" class="ghost-btn ghost-btn--sm">ส่งค่า</button>
+              </div>
+            </div>
+
+            <!-- ESP32 Sample Code Snippet -->
+            <details class="esp32-details">
+              <summary class="esp32-summary">ตัวอย่างโค้ด ESP32 + DHT22 (คลิกดู/คัดลอก)</summary>
+              <div class="esp32-code-wrap">
+                <button type="button" id="btn-copy-esp32" class="copy-btn">คัดลอกโค้ด</button>
+                <pre class="esp32-pre mono" id="esp32-code"></pre>
+              </div>
+            </details>
+          </section>
         </div>
 
         <footer class="drawer-footer mono">
-          <span>WASD เดิน • Q/E สูง-ต่ำ</span>
-          <span>1–4 มุม • L ไฟ • C แอร์ • F พัดลม</span>
+          <span>WASD เดิน • T ความร้อน • V เดินมุมมองจริง</span>
+          <span>L ไฟ • C แอร์ • F พัดลม • M เสียง</span>
         </footer>
       </aside>
     </div>

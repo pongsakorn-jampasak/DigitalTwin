@@ -88,4 +88,36 @@ describe('thermalSimulator', () => {
     expect(getSkyPhase(17 * 60 + 30).phase).toBe('evening');
     expect(getSkyPhase(23 * 60).phase).toBe('night');
   });
+
+  it('increases daytime solar heat gain when curtains are open', () => {
+    const baseParams = {
+      temperature: 27.0,
+      humidity: 58,
+      timeMinutes: 810, // 13:30 strong sun
+      devices: { ac: { on: false }, ceilingFan: { on: false }, floorFan: { on: false }, lights: { on: false } },
+      speedMultiplier: 10,
+      thermalPhysics: true,
+      deltaSeconds: 1,
+    };
+
+    const closed = stepThermalSimulation({ ...baseParams, environment: { curtainsOpen: false, balconyDoorOpen: false } });
+    const open = stepThermalSimulation({ ...baseParams, environment: { curtainsOpen: true, balconyDoorOpen: false } });
+    expect(open.temperature).toBeGreaterThan(closed.temperature);
+  });
+
+  it('accelerates natural ventilation toward cooler outdoor air when balcony door is open at night', () => {
+    const baseParams = {
+      temperature: 31.0,
+      humidity: 60,
+      timeMinutes: 240, // 04:00 cool outdoor air (~24.5°C)
+      devices: { ac: { on: false }, ceilingFan: { on: false }, floorFan: { on: false }, lights: { on: false } },
+      speedMultiplier: 10,
+      thermalPhysics: true,
+      deltaSeconds: 1,
+    };
+
+    const closed = stepThermalSimulation({ ...baseParams, environment: { curtainsOpen: false, balconyDoorOpen: false } });
+    const open = stepThermalSimulation({ ...baseParams, environment: { curtainsOpen: false, balconyDoorOpen: true } });
+    expect(open.temperature).toBeLessThan(closed.temperature);
+  });
 });

@@ -1,17 +1,23 @@
 import { formatTimeMinutes } from '../core/automationEngine.js';
+import { ESP32_SAMPLE_CODE, parseSensorPayload } from '../core/iotBridge.js';
 import { getSkyPhase } from '../core/thermalSimulator.js';
 import { hydrateIcons, ICONS } from './icons.js';
 import { renderTempSparkline } from './sparklineChart.js';
 
 /**
- * Web HUD Controller: binds DOM elements cleanly to the reactive StateStore,
- * handles tabs, sliders, inline validation, keyboard shortcuts, and toast notifications.
+ * Web HUD Controller v2: binds DOM elements cleanly to the reactive StateStore,
+ * handling 4 tabs (Devices, Sensors & Energy, Automation Rules, Live IoT Bridge),
+ * Thermal Legend, First-Person Banner, Spatial Audio Toggle, Scenarios, CSV Export & Shortcuts.
  */
 export function createHudController({
   store,
   onCameraPreset,
   onEnterWebXR,
   onToggleCardboard,
+  onToggleFirstPerson,
+  onToggleAudio,
+  onIotConnect,
+  onIotDisconnect,
 }) {
   hydrateIcons(document);
 
@@ -22,17 +28,26 @@ export function createHudController({
     skyPhaseLabel: $('sky-phase-label'),
     hudTemp: $('hud-temp'),
     hudHumidity: $('hud-humidity'),
+    hudWatts: $('hud-watts'),
     hudTime: $('hud-time'),
     btnModePill: $('btn-mode-pill'),
     modePillText: $('mode-pill-text'),
 
+    btnThermalView: $('btn-thermal-view'),
+    btnFirstPerson: $('btn-first-person'),
+    btnAudioToggle: $('btn-audio-toggle'),
+    audioToggleIcon: $('audio-toggle-icon'),
     btnWebxr: $('btn-webxr'),
     webxrLabel: $('webxr-label'),
     btnCardboard: $('btn-cardboard'),
     btnToggleDrawer: $('btn-toggle-drawer'),
     drawer: $('control-drawer'),
 
-    // Devices
+    thermalLegend: $('thermal-legend'),
+    fpBanner: $('fp-banner'),
+    btnExitFp: $('btn-exit-fp'),
+
+    // Devices & Environment
     cardLights: $('card-lights'),
     toggleLights: $('toggle-lights'),
     statusLights: $('status-lights'),
@@ -56,9 +71,17 @@ export function createHudController({
     statusFloorFan: $('status-floor-fan'),
     floorFanSpeed: $('floor-fan-speed'),
     btnFloorOscillate: $('btn-floor-oscillate'),
-    toggleSpatialHud: $('toggle-spatial-hud'),
 
-    // Sensors
+    toggleCurtains: $('toggle-curtains'),
+    statusCurtains: $('status-curtains'),
+    toggleBalcony: $('toggle-balcony'),
+    statusBalcony: $('status-balcony'),
+
+    toggleSpatialHud: $('toggle-spatial-hud'),
+    toggleThermalCheckbox: $('toggle-thermal-checkbox'),
+    toggleVrVignette: $('toggle-vr-vignette'),
+
+    // Sensors & Energy
     btnSimPlay: $('btn-sim-play'),
     simPlayIcon: $('sim-play-icon'),
     simPlayLabel: $('sim-play-label'),
@@ -67,6 +90,15 @@ export function createHudController({
     sparklineNow: $('sparkline-now'),
     valAmbientTemp: $('val-ambient-temp'),
     valThermalDelta: $('val-thermal-delta'),
+    valEnergyWatts: $('val-energy-watts'),
+    valEnergyKwh: $('val-energy-kwh'),
+    valEnergyDaily: $('val-energy-daily'),
+    valEnergyMonthly: $('val-energy-monthly'),
+    valEnergySavings: $('val-energy-savings'),
+    inputEnergyRate: $('input-energy-rate'),
+    btnExportCsv: $('btn-export-csv'),
+    btnResetEnergy: $('btn-reset-energy'),
+
     sliderTemp: $('slider-temp'),
     valTemp: $('val-temp'),
     sliderHumidity: $('slider-humidity'),
@@ -89,8 +121,39 @@ export function createHudController({
     decisionLog: $('decision-log'),
     btnClearLog: $('btn-clear-log'),
 
+    // Live IoT Tab
+    iotStatusPill: $('iot-status-pill'),
+    iotLastMsg: $('iot-last-msg'),
+    iotForm: $('iot-form'),
+    iotProtocolGroup: $('iot-protocol-group'),
+    iotUrl: $('iot-url'),
+    iotTopicRow: $('iot-topic-row'),
+    iotTopic: $('iot-topic'),
+    iotError: $('iot-error'),
+    btnIotConnect: $('btn-iot-connect'),
+    btnIotDisconnect: $('btn-iot-disconnect'),
+    iotMockPayload: $('iot-mock-payload'),
+    btnIotInject: $('btn-iot-inject'),
+    esp32Code: $('esp32-code'),
+    btnCopyEsp32: $('btn-copy-esp32'),
+
     toastContainer: $('toast-container'),
   };
+
+  if (els.esp32Code) {
+    els.esp32Code.textContent = ESP32_SAMPLE_CODE;
+  }
+
+  // Hydrate initial persisted inputs from store
+  const initState = store.getState();
+  if (els.ruleFanOn) els.ruleFanOn.value = initState.rules.fanOnTemp;
+  if (els.ruleAcOn) els.ruleAcOn.value = initState.rules.acOnTemp;
+  if (els.ruleAllOff) els.ruleAllOff.value = initState.rules.allOffTemp;
+  if (els.ruleHysteresis) els.ruleHysteresis.value = initState.rules.hysteresis;
+  if (els.ruleAutoNightLight) els.ruleAutoNightLight.checked = initState.rules.autoNightLight;
+  if (els.inputEnergyRate) els.inputEnergyRate.value = initState.energy.ratePerKwh.toFixed(1);
+  if (els.iotUrl) els.iotUrl.value = initState.iot.url;
+  if (els.iotTopic) els.iotTopic.value = initState.iot.topic;
 
   function showToast(message, variant = 'info') {
     if (!els.toastContainer) return;
@@ -133,7 +196,7 @@ export function createHudController({
   });
 
   // ------------------------------------------------------------------
-  // Camera Presets & Drawer Collapse
+  // Top Bar Actions: Cameras, Thermal View, First-Person, Audio, VR, Drawer
   // ------------------------------------------------------------------
   const cameraBtns = Array.from(document.querySelectorAll('[data-camera]'));
   cameraBtns.forEach((btn) => {
@@ -150,12 +213,15 @@ export function createHudController({
   }
   els.btnToggleDrawer?.addEventListener('click', toggleDrawer);
 
-  // VR Action Buttons
+  els.btnThermalView?.addEventListener('click', () => store.toggleThermalView());
+  els.btnFirstPerson?.addEventListener('click', () => onToggleFirstPerson?.());
+  els.btnExitFp?.addEventListener('click', () => onToggleFirstPerson?.(false));
+  els.btnAudioToggle?.addEventListener('click', () => onToggleAudio?.());
   els.btnWebxr?.addEventListener('click', () => onEnterWebXR?.());
   els.btnCardboard?.addEventListener('click', () => onToggleCardboard?.());
 
   // ------------------------------------------------------------------
-  // Mode & Device Event Listeners
+  // Devices & Room Environment Controls
   // ------------------------------------------------------------------
   els.btnModePill?.addEventListener('click', () => store.toggleMode());
   els.toggleAutoMode?.addEventListener('click', () => store.toggleMode());
@@ -182,13 +248,23 @@ export function createHudController({
   });
   els.btnFloorOscillate?.addEventListener('click', () => store.toggleFloorFanOscillate());
 
-  els.toggleSpatialHud?.addEventListener('change', (e) => {
-    store.setShowSpatialHud(e.target.checked);
-  });
+  els.toggleCurtains?.addEventListener('click', () => store.toggleCurtains());
+  els.toggleBalcony?.addEventListener('click', () => store.toggleBalconyDoor());
+
+  els.toggleSpatialHud?.addEventListener('change', (e) => store.setShowSpatialHud(e.target.checked));
+  els.toggleThermalCheckbox?.addEventListener('change', (e) => store.setThermalView(e.target.checked));
+  els.toggleVrVignette?.addEventListener('change', (e) => store.setVrComfortVignette(e.target.checked));
 
   // ------------------------------------------------------------------
-  // Sensor & Simulation Controls
+  // Scenarios, Sensors, Energy & CSV Export
   // ------------------------------------------------------------------
+  document.querySelectorAll('.scenario-chip[data-scenario]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      store.applyScenario(btn.dataset.scenario);
+      showToast(`เปิดสถานการณ์ "${btn.textContent}" แล้ว`, 'info');
+    });
+  });
+
   els.btnSimPlay?.addEventListener('click', () => {
     store.setSimulationRunning(!store.getState().simulation.running);
   });
@@ -208,8 +284,36 @@ export function createHudController({
     btn.addEventListener('click', () => store.setTimeMinutes(Number(btn.dataset.minutes)));
   });
 
+  els.inputEnergyRate?.addEventListener('change', (e) => store.setEnergyRate(e.target.value));
+  document.querySelectorAll('.rate-chip[data-rate]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rate = Number(btn.dataset.rate);
+      store.setEnergyRate(rate);
+      if (els.inputEnergyRate) els.inputEnergyRate.value = rate.toFixed(1);
+    });
+  });
+
+  els.btnResetEnergy?.addEventListener('click', () => {
+    store.resetEnergyMeter();
+    showToast('รีเซ็ตมิเตอร์พลังงานสะสมแล้ว', 'info');
+  });
+
+  els.btnExportCsv?.addEventListener('click', () => {
+    const csv = store.exportTelemetryCsv();
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `studio-twin-304-telemetry-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('ดาวน์โหลดไฟล์ข้อมูล CSV เรียบร้อยแล้ว', 'info');
+  });
+
   // ------------------------------------------------------------------
-  // Automation Rules Form + Validation
+  // Automation Rules Form + Validation + localStorage Persistence
   // ------------------------------------------------------------------
   els.rulesForm?.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -226,7 +330,7 @@ export function createHudController({
       return;
     }
     els.rulesError.hidden = true;
-    showToast('บันทึกเกณฑ์อัตโนมัติเรียบร้อยแล้ว', 'info');
+    showToast('บันทึกเกณฑ์อัตโนมัติลงเครื่องเรียบร้อยแล้ว', 'info');
   });
 
   els.btnResetRules?.addEventListener('click', () => {
@@ -244,8 +348,51 @@ export function createHudController({
   els.btnClearLog?.addEventListener('click', () => store.clearLogs());
 
   // ------------------------------------------------------------------
-  // Keyboard Shortcuts (1–4 Camera, L Lights, C AC, F Fans, H Toggle HUD)
-  // Note: WASD & Q/E are reserved for smooth 3D camera navigation (wasdController.js)
+  // Tab 4: Live IoT Bridge & Mock JSON Injector
+  // ------------------------------------------------------------------
+  els.iotProtocolGroup?.querySelectorAll('[data-protocol]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      store.setIotConfig({ protocol: btn.dataset.protocol });
+    });
+  });
+
+  els.iotForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = els.iotUrl.value.trim();
+    const topic = els.iotTopic.value.trim();
+    const protocol = store.getState().iot.protocol;
+    store.setIotConfig({ url, topic, protocol });
+    onIotConnect?.({ protocol, url, topic });
+  });
+
+  els.btnIotDisconnect?.addEventListener('click', () => {
+    onIotDisconnect?.();
+  });
+
+  els.btnIotInject?.addEventListener('click', () => {
+    const raw = els.iotMockPayload.value.trim();
+    const parsed = parseSensorPayload(raw);
+    if (!parsed.valid) {
+      els.iotError.textContent = parsed.error;
+      els.iotError.hidden = false;
+      return;
+    }
+    els.iotError.hidden = true;
+    store.applyIotSensorReading(parsed, 'Mock JSON');
+    showToast(`รับค่าเซ็นเซอร์ JSON แล้ว (${parsed.temperature ?? '-'}°C)`, 'info');
+  });
+
+  els.btnCopyEsp32?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(ESP32_SAMPLE_CODE);
+      showToast('คัดลอกตัวอย่างโค้ด ESP32 เรียบร้อยแล้ว', 'info');
+    } catch {
+      showToast('กรุณาลากคลุมโค้ดด้านล่างเพื่อคัดลอก', 'warn');
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Keyboard Shortcuts (1–4 Camera, L Lights, C AC, F Fans, T Thermal, V FP, M Audio, H HUD)
   // ------------------------------------------------------------------
   window.addEventListener('keydown', (e) => {
     if (e.target.matches('input, textarea, select')) return;
@@ -269,6 +416,12 @@ export function createHudController({
       store.toggleAc();
     } else if (key === 'f') {
       store.toggleAllFans();
+    } else if (key === 't') {
+      store.toggleThermalView();
+    } else if (key === 'v') {
+      onToggleFirstPerson?.();
+    } else if (key === 'm') {
+      onToggleAudio?.();
     } else if (key === 'h') {
       toggleDrawer();
     }
@@ -280,7 +433,7 @@ export function createHudController({
   let lastLogFingerprint = '';
 
   function render(state) {
-    const { sensors, devices, mode, simulation, rules, ui, history, logs } = state;
+    const { sensors, devices, environment, energy, iot, mode, simulation, rules, ui, history, logs } = state;
 
     // Top Telemetry Strip
     const timeStr = formatTimeMinutes(sensors.timeMinutes);
@@ -288,6 +441,7 @@ export function createHudController({
     els.skyPhaseLabel.textContent = sky.label;
     els.hudTemp.textContent = `${sensors.temperature.toFixed(1)}°C`;
     els.hudHumidity.textContent = `${Math.round(sensors.humidity)}%`;
+    if (els.hudWatts) els.hudWatts.textContent = `${energy.watts}W`;
     els.hudTime.textContent = timeStr;
     els.simPulseDot.classList.toggle('is-paused', !simulation.running);
 
@@ -302,10 +456,24 @@ export function createHudController({
       ? 'ระบบกำลังปรับแอร์ พัดลม และไฟตามค่าเซ็นเซอร์อัตโนมัติ'
       : 'โหมดควบคุมเอง — เซ็นเซอร์ยังคงอ่านค่าแต่จะไม่สั่งเปิด-ปิดอุปกรณ์ทับ';
 
-    // Camera Presets highlight
+    // Top Bar Active States
     cameraBtns.forEach((btn) => {
-      btn.classList.toggle('is-active', btn.dataset.camera === ui.activeCamera);
+      btn.classList.toggle('is-active', btn.dataset.camera === ui.activeCamera && !ui.firstPerson);
     });
+    els.btnThermalView?.classList.toggle('is-active', ui.thermalView);
+    els.btnThermalView?.setAttribute('aria-pressed', String(ui.thermalView));
+    if (els.thermalLegend) els.thermalLegend.hidden = !ui.thermalView || ui.vrMode === 'cardboard';
+
+    els.btnFirstPerson?.classList.toggle('is-active', ui.firstPerson);
+    els.btnFirstPerson?.setAttribute('aria-pressed', String(ui.firstPerson));
+    if (els.fpBanner) els.fpBanner.hidden = !ui.firstPerson;
+
+    els.btnAudioToggle?.classList.toggle('is-active', ui.audioEnabled);
+    els.btnAudioToggle?.setAttribute('aria-pressed', String(ui.audioEnabled));
+    if (els.audioToggleIcon) {
+      els.audioToggleIcon.innerHTML = ui.audioEnabled ? ICONS.volumeOn : ICONS.volumeOff;
+    }
+
     els.btnCardboard?.classList.toggle('is-active', ui.vrMode === 'cardboard');
     els.btnWebxr?.classList.toggle('is-active', ui.vrMode === 'webxr');
 
@@ -344,9 +512,25 @@ export function createHudController({
     });
     els.btnFloorOscillate.classList.toggle('is-active', devices.floorFan.oscillate);
     els.btnFloorOscillate.setAttribute('aria-pressed', String(devices.floorFan.oscillate));
-    els.toggleSpatialHud.checked = ui.showSpatialHud;
 
-    // Sensors Tab
+    // Room Environment Cards
+    els.toggleCurtains?.classList.toggle('is-on', environment.curtainsOpen);
+    els.toggleCurtains?.setAttribute('aria-pressed', String(environment.curtainsOpen));
+    if (els.statusCurtains) {
+      els.statusCurtains.textContent = environment.curtainsOpen ? 'เปิดม่าน (รับแสงแดด)' : 'ปิดม่าน (กันแดด)';
+    }
+
+    els.toggleBalcony?.classList.toggle('is-on', environment.balconyDoorOpen);
+    els.toggleBalcony?.setAttribute('aria-pressed', String(environment.balconyDoorOpen));
+    if (els.statusBalcony) {
+      els.statusBalcony.textContent = environment.balconyDoorOpen ? 'เปิดรับลมธรรมชาติ' : 'ปิดอยู่';
+    }
+
+    els.toggleSpatialHud.checked = ui.showSpatialHud;
+    if (els.toggleThermalCheckbox) els.toggleThermalCheckbox.checked = ui.thermalView;
+    if (els.toggleVrVignette) els.toggleVrVignette.checked = ui.vrComfortVignette;
+
+    // Sensors & Energy Tab
     els.btnSimPlay.classList.toggle('is-active', simulation.running);
     els.btnSimPlay.setAttribute('aria-pressed', String(simulation.running));
     els.simPlayLabel.textContent = simulation.running ? 'จำลองทำงานอยู่' : 'หยุดจำลองชั่วคราว';
@@ -365,6 +549,21 @@ export function createHudController({
           : 'คงที่';
     renderTempSparkline(els.sparklineCanvas, history, rules);
 
+    if (els.valEnergyWatts) els.valEnergyWatts.textContent = `${energy.watts} W`;
+    if (els.valEnergyKwh) els.valEnergyKwh.textContent = `${energy.kwhTotal.toFixed(2)} kWh`;
+    if (els.valEnergyDaily) els.valEnergyDaily.textContent = `฿${energy.estDailyBaht.toFixed(1)}`;
+    if (els.valEnergyMonthly) els.valEnergyMonthly.textContent = `฿${energy.estMonthlyBaht.toLocaleString()}`;
+    if (els.valEnergySavings) {
+      els.valEnergySavings.textContent =
+        energy.savingsPercent >= 0
+          ? `ประหยัด ${energy.savingsPercent}%`
+          : `ใช้ไฟสูง +${Math.abs(energy.savingsPercent)}%`;
+      els.valEnergySavings.classList.toggle('is-negative', energy.savingsPercent < 0);
+    }
+    document.querySelectorAll('.rate-chip[data-rate]').forEach((btn) => {
+      btn.classList.toggle('is-active', Math.abs(Number(btn.dataset.rate) - energy.ratePerKwh) < 0.05);
+    });
+
     if (document.activeElement !== els.sliderTemp) {
       els.sliderTemp.value = sensors.temperature.toFixed(1);
     }
@@ -381,7 +580,6 @@ export function createHudController({
     els.valTime.textContent = timeStr;
     els.toggleThermalPhysics.checked = simulation.thermalPhysics;
 
-    // Sync active time-of-day preset chip to closest time window
     const presetChips = document.querySelectorAll('.preset-chip[data-minutes]');
     let bestChip = null;
     let bestDiff = Infinity;
@@ -396,7 +594,44 @@ export function createHudController({
     });
     presetChips.forEach((chip) => chip.classList.toggle('is-active', chip === bestChip));
 
-    // Decision Log (re-render only when log entries change)
+    // IoT Tab Status
+    if (els.iotStatusPill) {
+      els.iotStatusPill.className = `iot-pill iot-pill--${iot.status} mono`;
+      els.iotStatusPill.textContent =
+        iot.status === 'connected'
+          ? 'LIVE IOT'
+          : iot.status === 'connecting'
+            ? 'CONNECTING'
+            : iot.status === 'error'
+              ? 'ERROR'
+              : 'SIMULATION';
+    }
+    if (els.iotLastMsg) {
+      els.iotLastMsg.textContent = iot.lastMessage
+        ? `ข้อมูลล่าสุด: ${iot.lastMessage}`
+        : iot.status === 'connected'
+          ? `เชื่อมต่อแล้ว (${iot.protocol.toUpperCase()}) รอรับข้อมูล...`
+          : 'กำลังใช้ข้อมูลจำลอง (Simulation)';
+    }
+    if (els.iotError && iot.error) {
+      els.iotError.textContent = iot.error;
+      els.iotError.hidden = false;
+    } else if (els.iotError && iot.status !== 'error' && !els.iotError.textContent.includes('JSON')) {
+      els.iotError.hidden = true;
+    }
+    if (els.btnIotConnect && els.btnIotDisconnect) {
+      const liveOrConnecting = iot.status === 'connected' || iot.status === 'connecting';
+      els.btnIotConnect.hidden = liveOrConnecting;
+      els.btnIotDisconnect.hidden = !liveOrConnecting;
+    }
+    els.iotProtocolGroup?.querySelectorAll('[data-protocol]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.protocol === iot.protocol);
+    });
+    if (els.iotTopicRow) {
+      els.iotTopicRow.hidden = iot.protocol !== 'mqtt';
+    }
+
+    // Decision Log
     const fp = logs.map((l) => l.id).join(',');
     if (fp !== lastLogFingerprint) {
       lastLogFingerprint = fp;

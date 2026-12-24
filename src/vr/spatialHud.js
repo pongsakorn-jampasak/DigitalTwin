@@ -2,25 +2,29 @@ import * as THREE from 'three';
 import { formatTimeMinutes } from '../core/automationEngine.js';
 
 /**
- * Diegetic 3D Floating Control Tablet ("Spatial HUD") for WebXR & Cardboard VR.
- * Renders a crisp 1024x640 Architectural Spatial Glass dashboard onto a CanvasTexture
- * with UV-mapped large hit targets, click-flash reaction, and summon-in-front positioning.
+ * Diegetic 3D Floating Control Tablet ("Spatial HUD" v2) for WebXR & Cardboard VR.
+ * Displays live Temperature, Humidity, Power (Watts), Time, Auto/Manual mode,
+ * 4 appliance tiles, Thermal View toggle, Curtains, Balcony Door, Temp ±1°C, and Eye Height ±.
  */
 
 const CANVAS_W = 1024;
 const CANVAS_H = 640;
 
 const BUTTONS = [
-  { id: 'mode', label: 'MODE', x: 750, y: 42, w: 230, h: 78 },
-  { id: 'lights', label: 'ไฟเพดาน', x: 44, y: 205, w: 222, h: 175 },
-  { id: 'ac', label: 'แอร์ติดผนัง', x: 284, y: 205, w: 222, h: 175 },
-  { id: 'ceilingFan', label: 'พัดลมเพดาน', x: 524, y: 205, w: 222, h: 175 },
-  { id: 'floorFan', label: 'พัดลมตั้งพื้น', x: 764, y: 205, w: 216, h: 175 },
-  { id: 'tempDown', label: '− 1°C', x: 44, y: 416, w: 180, h: 108 },
-  { id: 'tempUp', label: '+ 1°C', x: 242, y: 416, w: 180, h: 108 },
-  { id: 'cycleTime', label: 'สลับช่วงเวลา', x: 440, y: 416, w: 270, h: 108 },
-  { id: 'heightDown', label: 'ต่ำลง', x: 728, y: 416, w: 118, h: 108 },
-  { id: 'heightUp', label: 'สูงขึ้น', x: 862, y: 416, w: 118, h: 108 },
+  { id: 'mode', label: 'MODE', x: 760, y: 42, w: 220, h: 78 },
+  // Row 1: Main Controllable Appliances
+  { id: 'lights', label: 'ไฟเพดาน', x: 44, y: 196, w: 222, h: 162 },
+  { id: 'ac', label: 'แอร์ติดผนัง', x: 284, y: 196, w: 222, h: 162 },
+  { id: 'ceilingFan', label: 'พัดลมเพดาน', x: 524, y: 196, w: 222, h: 162 },
+  { id: 'floorFan', label: 'พัดลมตั้งพื้น', x: 764, y: 196, w: 216, h: 162 },
+  // Row 2: Environment + Thermal View + Sim Controls + Height
+  { id: 'thermal', label: 'ความร้อน 3D', x: 44, y: 382, w: 175, h: 122 },
+  { id: 'curtains', label: 'ผ้าม่าน', x: 232, y: 382, w: 145, h: 122 },
+  { id: 'balcony', label: 'ระเบียง', x: 390, y: 382, w: 145, h: 122 },
+  { id: 'tempDown', label: '−1°C', x: 548, y: 382, w: 98, h: 122 },
+  { id: 'tempUp', label: '+1°C', x: 658, y: 382, w: 98, h: 122 },
+  { id: 'heightDown', label: 'ต่ำ −', x: 768, y: 382, w: 100, h: 122 },
+  { id: 'heightUp', label: 'สูง +', x: 880, y: 382, w: 100, h: 122 },
 ];
 
 function drawRoundedRect(ctx, x, y, w, h, r) {
@@ -53,7 +57,6 @@ export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
   group.rotation.x = -0.05;
   group.visible = false;
 
-  // Sleek frosted glass backing bezel — blocks rays from falling through to the floor!
   const bezel = new THREE.Mesh(
     new THREE.BoxGeometry(0.92, 0.58, 0.016),
     new THREE.MeshStandardMaterial({
@@ -66,7 +69,6 @@ export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
   bezel.userData.isSpatialHudBlocker = true;
   group.add(bezel);
 
-  // Interactive screen plane
   const screenMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(0.88, 0.55),
     new THREE.MeshBasicMaterial({ map: texture, transparent: true })
@@ -84,14 +86,9 @@ export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
   const tmpPos = new THREE.Vector3();
   const tmpDir = new THREE.Vector3();
 
-  /**
-   * Place the floating tablet cleanly in front of the user's live head pose
-   * at a comfortable chest-to-eye reading height, clamped safely inside the room.
-   */
   function placeInFrontOf(viewerCamera, distance = 1.15) {
     viewerCamera.getWorldPosition(tmpPos);
     viewerCamera.getWorldDirection(tmpDir);
-    // Horizontal forward vector so tablet always stays upright and level
     tmpDir.y = 0;
     if (tmpDir.lengthSq() < 1e-4) tmpDir.set(0, 0, -1);
     tmpDir.normalize();
@@ -145,19 +142,21 @@ export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
       case 'floorFan':
         store.toggleFloorFan();
         break;
+      case 'thermal':
+        store.toggleThermalView();
+        break;
+      case 'curtains':
+        store.toggleCurtains();
+        break;
+      case 'balcony':
+        store.toggleBalconyDoor();
+        break;
       case 'tempDown':
         store.setTemperature(state.sensors.temperature - 1);
         break;
       case 'tempUp':
         store.setTemperature(state.sensors.temperature + 1);
         break;
-      case 'cycleTime': {
-        const stops = [420, 840, 1080, 1320];
-        const current = state.sensors.timeMinutes;
-        const next = stops.find((s) => s > current + 30) ?? stops[0];
-        store.setTimeMinutes(next);
-        break;
-      }
       case 'heightDown':
         onAdjustHeight?.(-0.15);
         break;
@@ -170,13 +169,16 @@ export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
   }
 
   function render(state) {
-    const { sensors, devices, mode } = state;
+    const { sensors, devices, environment, energy, ui, mode } = state;
     const sig = JSON.stringify({
       t: sensors.temperature.toFixed(1),
       h: Math.round(sensors.humidity),
       m: Math.floor(sensors.timeMinutes),
+      w: energy.watts,
       mode,
       d: devices,
+      env: environment,
+      tv: ui.thermalView,
       hov: hoveredButtonId,
       fl: flashedButtonId,
     });
@@ -185,7 +187,6 @@ export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
 
     ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
-    // Smoked glass background
     drawRoundedRect(ctx, 8, 8, CANVAS_W - 16, CANVAS_H - 16, 30);
     ctx.fillStyle = 'rgba(15, 19, 27, 0.94)';
     ctx.fill();
@@ -193,29 +194,31 @@ export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
     ctx.lineWidth = 3;
     ctx.stroke();
 
-    // Header Title & Live Telemetry
+    // Header Title & Live Telemetry (Temp + RH + Watts + Time)
     ctx.fillStyle = '#9aa3b2';
-    ctx.font = '600 22px "IBM Plex Sans Thai", sans-serif';
+    ctx.font = '600 21px "IBM Plex Sans Thai", sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText('STUDIO TWIN 304 • SPATIAL VR HUD', 46, 66);
+    ctx.fillText('STUDIO TWIN 304 • SPATIAL VR HUD v2', 46, 62);
 
     const tempColor =
       sensors.temperature > 30 ? '#f43f5e' : sensors.temperature > 27 ? '#f59e0b' : '#38bdf8';
     ctx.fillStyle = tempColor;
-    ctx.font = '700 52px "JetBrains Mono", monospace';
-    ctx.fillText(`${sensors.temperature.toFixed(1)}°C`, 46, 138);
+    ctx.font = '700 48px "JetBrains Mono", monospace';
+    ctx.fillText(`${sensors.temperature.toFixed(1)}°C`, 46, 134);
 
     ctx.fillStyle = '#e2e8f0';
-    ctx.font = '500 30px "JetBrains Mono", monospace';
-    ctx.fillText(`RH ${Math.round(sensors.humidity)}%`, 270, 134);
+    ctx.font = '500 27px "JetBrains Mono", monospace';
+    ctx.fillText(`RH ${Math.round(sensors.humidity)}%`, 246, 130);
+
+    ctx.fillStyle = energy.watts > 600 ? '#f59e0b' : '#2dd4bf';
+    ctx.fillText(`${energy.watts}W`, 406, 130);
+
     ctx.fillStyle = '#9aa3b2';
-    ctx.fillText(`•  ${formatTimeMinutes(sensors.timeMinutes)}`, 430, 134);
+    ctx.fillText(`• ${formatTimeMinutes(sensors.timeMinutes)}`, 532, 130);
 
-    // Divider
     ctx.fillStyle = 'rgba(255,255,255,0.09)';
-    ctx.fillRect(44, 172, CANVAS_W - 88, 2);
+    ctx.fillRect(44, 166, CANVAS_W - 88, 2);
 
-    // Draw all interactive buttons
     for (const btn of BUTTONS) {
       const isHovered = hoveredButtonId === btn.id;
       const isFlashed = flashedButtonId === btn.id;
@@ -243,18 +246,27 @@ export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
         isActive = devices.floorFan.on;
         accent = '#2dd4bf';
         subText = isActive ? `เบอร์ ${devices.floorFan.speed}` : 'ปิดอยู่';
+      } else if (btn.id === 'thermal') {
+        isActive = ui.thermalView;
+        accent = '#f43f5e';
+        subText = isActive ? 'กำลังแสดง' : 'ปิดอยู่';
+      } else if (btn.id === 'curtains') {
+        isActive = environment.curtainsOpen;
+        accent = '#f59e0b';
+        subText = isActive ? 'เปิดม่าน' : 'ปิดม่าน';
+      } else if (btn.id === 'balcony') {
+        isActive = environment.balconyDoorOpen;
+        accent = '#38bdf8';
+        subText = isActive ? 'เปิดรับลม' : 'ปิดประตู';
       } else if (btn.id === 'tempDown' || btn.id === 'tempUp') {
         accent = '#94a3b8';
         subText = 'อุณหภูมิ';
-      } else if (btn.id === 'cycleTime') {
-        accent = '#f59e0b';
-        subText = `เวลา ${formatTimeMinutes(sensors.timeMinutes)}`;
       } else if (btn.id === 'heightDown' || btn.id === 'heightUp') {
         accent = '#38bdf8';
-        subText = 'ความสูง';
+        subText = 'สายตา';
       }
 
-      drawRoundedRect(ctx, btn.x, btn.y, btn.w, btn.h, 18);
+      drawRoundedRect(ctx, btn.x, btn.y, btn.w, btn.h, 16);
       ctx.fillStyle = isFlashed
         ? 'rgba(56, 189, 248, 0.55)'
         : isHovered
@@ -279,42 +291,39 @@ export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
         ctx.font = '700 30px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
         ctx.fillText(subText, btn.x + btn.w / 2, btn.y + 50);
-      } else if (btn.y === 205) {
-        // Device tiles
+      } else if (btn.y === 196) {
         ctx.fillStyle = isActive ? accent : '#64748b';
         ctx.beginPath();
-        ctx.arc(btn.x + 32, btn.y + 34, 10, 0, Math.PI * 2);
+        ctx.arc(btn.x + 30, btn.y + 32, 9, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.fillStyle = '#f8fafc';
-        ctx.font = '600 26px "IBM Plex Sans Thai", sans-serif';
+        ctx.font = '600 25px "IBM Plex Sans Thai", sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(btn.label, btn.x + 24, btn.y + 102);
+        ctx.fillText(btn.label, btn.x + 22, btn.y + 96);
 
         ctx.fillStyle = isActive ? accent : '#94a3b8';
-        ctx.font = '500 22px "IBM Plex Sans Thai", sans-serif';
-        ctx.fillText(subText, btn.x + 24, btn.y + 142);
+        ctx.font = '500 21px "IBM Plex Sans Thai", sans-serif';
+        ctx.fillText(subText, btn.x + 22, btn.y + 134);
       } else {
-        // Bottom simulation + height row
         ctx.fillStyle = '#f8fafc';
-        ctx.font = '600 25px "IBM Plex Sans Thai", sans-serif';
+        ctx.font = '600 23px "IBM Plex Sans Thai", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(btn.label, btn.x + btn.w / 2, btn.y + 50);
+        ctx.fillText(btn.label, btn.x + btn.w / 2, btn.y + 56);
 
-        ctx.fillStyle = '#9aa3b2';
-        ctx.font = '400 18px "IBM Plex Sans Thai", sans-serif';
-        ctx.fillText(subText, btn.x + btn.w / 2, btn.y + 84);
+        ctx.fillStyle = isActive ? accent : '#9aa3b2';
+        ctx.font = '500 18px "IBM Plex Sans Thai", sans-serif';
+        ctx.fillText(subText, btn.x + btn.w / 2, btn.y + 92);
       }
     }
 
-    // Footer hint
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '400 19px "IBM Plex Sans Thai", sans-serif';
+    ctx.font = '400 18.5px "IBM Plex Sans Thai", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
-      'จอยซ้าย: เดินตามทิศมอง • จอยขวา: หมุน • Trigger: กด/Teleport • Grip: เรียกแผงมาข้างหน้า',
+      'จอยซ้าย: เดิน • จอยขวา: หมุน 30° • Trigger: กด/วาร์ปโค้งพาราโบลา • Grip: เรียกแผงควบคุม',
       CANVAS_W / 2,
-      590
+      588
     );
 
     texture.needsUpdate = true;

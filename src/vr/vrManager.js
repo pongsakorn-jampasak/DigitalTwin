@@ -3,17 +3,19 @@ import {
   applyClampedRigStep,
   computeEyeHeightOffset,
   computeHeadDirectedDelta,
+  computeParabolicArc,
   computeTeleportRigPosition,
   readThumbstickAxes,
   STANDING_EYE_HEIGHT,
 } from './vrLocomotion.js';
 
 /**
- * WebXR VR Manager (Meta Quest / PCVR / WebXR Emulators).
+ * WebXR VR Manager v2 (Meta Quest / PCVR / WebXR Emulators).
  * Features:
- * - True standing eye height calibration (~1.62m) even when runtime falls back to 'local' space
- * - Head-directed smooth walking via Left Thumbstick + 30° Snap Turn via Right Thumbstick
- * - Offset-compensated floor teleport preserving eye height
+ * - True standing eye height calibration (~1.62m) + manual height trim
+ * - Head-directed smooth walking (Left Stick) + 30° Snap Turn (Right Stick)
+ * - Parabolic Teleport Arc (aim easily over bed/desk/chair) + offset-compensated landing
+ * - Comfort Vignette Shader during continuous walking to prevent VR motion sickness
  * - Dynamic controller laser pointers + glowing 3D hit cursor + haptics + appliance hover highlight
  * - Grip/Squeeze button summons the floating Spatial HUD directly in front of the user
  */
@@ -35,30 +37,78 @@ export function createVrManager({
   let manualHeightTrim = 0;
   let snapTurnCooldown = 0;
   let lastHoveredDevice = null;
+  let vignetteAmount = 0;
 
   const raycaster = new THREE.Raycaster();
   const tempMatrix = new THREE.Matrix4();
+  const rayOrigin = new THREE.Vector3();
+  const rayDir = new THREE.Vector3();
   const headWorldPos = new THREE.Vector3();
   const headWorldDir = new THREE.Vector3();
   const headLocalOffset = new THREE.Vector3();
 
-  // Floor teleport ring indicator (marked ignoreRaycast so lasers pass cleanly through it)
+  // Floor teleport ring indicator
   const teleportMarker = new THREE.Mesh(
     new THREE.RingGeometry(0.14, 0.21, 32),
     new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
     })
   );
   teleportMarker.rotation.x = -Math.PI / 2;
-  teleportMarker.position.y = 0.018;
+  teleportMarker.position.y = 0.02;
   teleportMarker.visible = false;
   teleportMarker.userData.ignoreRaycast = true;
   scene.add(teleportMarker);
 
-  // Saved desktop camera transform so exiting VR restores desktop cleanly
+  // Parabolic Teleport Arc curve
+  const MAX_ARC_PTS = 26;
+  const arcPositions = new Float32Array(MAX_ARC_PTS * 3);
+  const arcGeo = new THREE.BufferGeometry();
+  arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPositions, 3));
+  const arcLine = new THREE.Line(
+    arcGeo,
+    new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 })
+  );
+  arcLine.visible = false;
+  arcLine.frustumCulled = false;
+  arcLine.userData.ignoreRaycast = true;
+  scene.add(arcLine);
+
+  // Subtle VR Comfort Vignette attached to camera (fades in ONLY while walking continuously)
+  const vignetteMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      uIntensity: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uIntensity;
+      varying vec2 vUv;
+      void main() {
+        float dist = distance(vUv, vec2(0.5, 0.5));
+        float edge = smoothstep(0.28, 0.62, dist);
+        gl_FragColor = vec4(0.03, 0.04, 0.07, edge * uIntensity * 0.82);
+      }
+    `,
+  });
+  const vignetteMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.7), vignetteMat);
+  vignetteMesh.position.set(0, 0, -0.16);
+  vignetteMesh.renderOrder = 999;
+  vignetteMesh.visible = false;
+  vignetteMesh.userData.ignoreRaycast = true;
+  camera.add(vignetteMesh);
+
   const savedCameraPos = new THREE.Vector3();
   const savedTarget = new THREE.Vector3();
 
@@ -73,7 +123,6 @@ export function createVrManager({
     }
   }
 
-  // Setup 2 XR Controllers with dynamic laser beams + glowing hit cursor dots
   const controllers = [0, 1].map((idx) => {
     const controller = renderer.xr.getController(idx);
     controller.userData.inputSource = null;
@@ -102,7 +151,6 @@ export function createVrManager({
     hitDot.userData.ignoreRaycast = true;
     scene.add(hitDot);
 
-    // Simple ergonomic grip handle so user sees where their hand is in VR
     const grip = renderer.xr.getControllerGrip(idx);
     const handle = new THREE.Mesh(
       new THREE.CylinderGeometry(0.018, 0.022, 0.11, 12),
@@ -131,25 +179,23 @@ export function createVrManager({
     });
 
     cameraRig.add(controller);
-    return { controller, grip, laser, lineMat, hitDot, lastHoverKey: null };
+    return { controller, grip, laser, lineMat, hitDot, lastHoverKey: null, arcLanding: null };
   });
 
-  /**
-   * Filter out helper geometries (lasers, hit dots, teleport ring, AC mist particles)
-   * and return the FIRST meaningful surface hit so clicks never bleed through walls or HUD bezels.
-   */
-  function raycastClean(controller) {
+  function extractControllerRay(controller) {
     tempMatrix.identity().extractRotation(controller.matrixWorld);
-    raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
-    raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+    rayOrigin.setFromMatrixPosition(controller.matrixWorld);
+    rayDir.set(0, 0, -1).applyMatrix4(tempMatrix).normalize();
+    raycaster.ray.origin.copy(rayOrigin);
+    raycaster.ray.direction.copy(rayDir);
+  }
 
+  function raycastClean(controller) {
+    extractControllerRay(controller);
     const rawHits = raycaster.intersectObjects(scene.children, true);
     for (const hit of rawHits) {
       const obj = hit.object;
-      if (!obj.visible) continue;
-      if (obj.userData?.ignoreRaycast) continue;
-      if (obj.isPoints || obj.isLine) continue;
-      // Ignore invisible ancestor groups (e.g. hidden Spatial HUD)
+      if (!obj.visible || obj.userData?.ignoreRaycast || obj.isPoints || obj.isLine) continue;
       let hiddenAncestor = false;
       let p = obj.parent;
       while (p) {
@@ -179,35 +225,37 @@ export function createVrManager({
   function handleControllerSelect(controller) {
     if (!currentSession) return;
     const hit = raycastClean(controller);
-    if (!hit) return;
-
     const inputSource = controller.userData.inputSource;
 
-    if (hit.object === spatialHud.screenMesh && spatialHud.group.visible) {
-      const btn = spatialHud.hitTestUV(hit.uv);
-      if (btn) {
-        spatialHud.triggerAction(btn.id);
-        pulseHaptic(inputSource, 0.4, 40);
+    if (hit) {
+      if (hit.object === spatialHud.screenMesh && spatialHud.group.visible) {
+        const btn = spatialHud.hitTestUV(hit.uv);
+        if (btn) {
+          spatialHud.triggerAction(btn.id);
+          pulseHaptic(inputSource, 0.4, 40);
+        }
+        return;
       }
-      return;
+      if (hit.object.userData?.isSpatialHudBlocker) {
+        return;
+      }
+      if (hit.object.userData?.interactiveDevice) {
+        onDeviceActivate(hit.object.userData.interactiveDevice);
+        pulseHaptic(inputSource, 0.4, 40);
+        return;
+      }
     }
 
-    // Never bleed through Spatial HUD bezel onto the floor behind it
-    if (hit.object.userData?.isSpatialHudBlocker) {
-      return;
-    }
-
-    if (hit.object.userData?.interactiveDevice) {
-      onDeviceActivate(hit.object.userData.interactiveDevice);
-      pulseHaptic(inputSource, 0.4, 40);
-      return;
-    }
-
-    if (hit.object.userData?.isTeleportFloor) {
-      const offset = getHeadWorldXZOffsetFromRig();
-      const nextRig = computeTeleportRigPosition(hit.point, offset, cameraRig.position.y);
-      cameraRig.position.set(nextRig.x, nextRig.y, nextRig.z);
-      pulseHaptic(inputSource, 0.25, 25);
+    // Parabolic arc teleport (lets you arc over furniture onto open floor!)
+    extractControllerRay(controller);
+    if (rayDir.y < 0.35) {
+      const arc = computeParabolicArc(rayOrigin, rayDir);
+      if (arc.hitFloor && arc.landingPoint) {
+        const offset = getHeadWorldXZOffsetFromRig();
+        const nextRig = computeTeleportRigPosition(arc.landingPoint, offset, cameraRig.position.y);
+        cameraRig.position.set(nextRig.x, nextRig.y, nextRig.z);
+        pulseHaptic(inputSource, 0.25, 25);
+      }
     }
   }
 
@@ -243,7 +291,6 @@ export function createVrManager({
     }
 
     try {
-      // Request true floor-relative reference space so standing height matches reality
       renderer.xr.setReferenceSpaceType('local-floor');
 
       const session = await navigator.xr.requestSession('immersive-vr', {
@@ -257,7 +304,6 @@ export function createVrManager({
       heightCalibrated = false;
       manualHeightTrim = 0;
 
-      // Start centered in open floor area facing the room/bed/desk
       cameraRig.position.set(0.05, 0, 0.85);
       cameraRig.rotation.set(0, 0, 0);
       camera.position.set(0, 0, 0);
@@ -274,6 +320,9 @@ export function createVrManager({
       session.addEventListener('end', () => {
         currentSession = null;
         teleportMarker.visible = false;
+        arcLine.visible = false;
+        vignetteMesh.visible = false;
+        vignetteAmount = 0;
         onDeviceHover?.(null);
         controllers.forEach(({ laser, grip, hitDot }) => {
           laser.visible = false;
@@ -294,7 +343,7 @@ export function createVrManager({
       currentSession = session;
       store.setVrMode('webxr');
       onNotify?.(
-        'เข้าสู่โหมด WebXR VR แล้ว — จอยซ้ายเดินตามทิศมอง, จอยขวาหมุน, Trigger กด/Teleport, Grip เรียกแผงควบคุม',
+        'เข้าสู่โหมด WebXR VR แล้ว — จอยซ้ายเดิน, จอยขวาหมุน, Trigger กด/วาร์ปโค้ง, Grip เรียกแผงควบคุม',
         'info'
       );
       return true;
@@ -307,12 +356,10 @@ export function createVrManager({
   function updateLocomotion(dt) {
     const xrCam = renderer.xr.getCamera();
 
-    // Auto-calibrate standing eye height once live XR pose arrives
     if (!heightCalibrated) {
       const localEyeY = xrCam.position.y;
       const offsetY = computeEyeHeightOffset(localEyeY, STANDING_EYE_HEIGHT);
       cameraRig.position.y = offsetY + manualHeightTrim;
-      // Place Spatial HUD neatly at calibrated eye height
       spatialHud.group.position.y = Math.max(1.25, Math.min(1.75, STANDING_EYE_HEIGHT - 0.14));
       heightCalibrated = true;
     }
@@ -330,27 +377,32 @@ export function createVrManager({
       const stick = readThumbstickAxes(source.gamepad, 0.18);
       if (source.handedness === 'left' || source.handedness === 'none') {
         moveRight += stick.x;
-        moveForward += -stick.y; // Pushing thumbstick UP gives negative Y in WebXR Gamepad API
+        moveForward += -stick.y;
       } else if (source.handedness === 'right') {
         if (Math.abs(stick.x) > 0.65) {
-          snapTurnDir = stick.x > 0 ? -1 : 1; // Right stick right -> turn right (-Y rotation)
+          snapTurnDir = stick.x > 0 ? -1 : 1;
         }
-        // Also allow right stick Y to walk if user only has 1 controller
         if (currentSession.inputSources.length === 1) {
           moveForward += -stick.y;
         }
       }
     }
 
-    // Smooth head-directed walking strictly along HMD horizontal gaze
-    if (Math.abs(moveForward) > 0.01 || Math.abs(moveRight) > 0.01) {
+    const isWalking = Math.abs(moveForward) > 0.05 || Math.abs(moveRight) > 0.05;
+    if (isWalking) {
       xrCam.getWorldPosition(headWorldPos);
       xrCam.getWorldDirection(headWorldDir);
       const { dx, dz } = computeHeadDirectedDelta(headWorldDir, { moveForward, moveRight }, 1.55, dt);
       applyClampedRigStep(cameraRig, headWorldPos, dx, dz);
     }
 
-    // 30-degree Snap Turn around the user's ACTUAL world head XZ position
+    // Comfort Vignette gently engages only while walking smoothly
+    const useVignette = store.getState().ui.vrComfortVignette;
+    const targetVignette = isWalking && useVignette ? 1 : 0;
+    vignetteAmount += (targetVignette - vignetteAmount) * Math.min(1, dt * 8);
+    vignetteMat.uniforms.uIntensity.value = vignetteAmount;
+    vignetteMesh.visible = vignetteAmount > 0.02;
+
     if (snapTurnDir !== 0 && snapTurnCooldown === 0) {
       xrCam.getWorldPosition(headWorldPos);
       const beforeX = headWorldPos.x;
@@ -366,12 +418,25 @@ export function createVrManager({
     }
   }
 
+  function renderArcLine(points) {
+    const count = Math.min(MAX_ARC_PTS, points.length);
+    for (let i = 0; i < count; i++) {
+      arcPositions[i * 3] = points[i].x;
+      arcPositions[i * 3 + 1] = points[i].y;
+      arcPositions[i * 3 + 2] = points[i].z;
+    }
+    arcGeo.setDrawRange(0, count);
+    arcGeo.attributes.position.needsUpdate = true;
+    arcLine.visible = true;
+  }
+
   function update(dt = 0.016) {
     if (!currentSession) return;
 
     updateLocomotion(dt);
 
     teleportMarker.visible = false;
+    arcLine.visible = false;
     let hoveredHudBtn = null;
     let hoveredDevice = null;
 
@@ -379,49 +444,60 @@ export function createVrManager({
       const { controller, laser, lineMat, hitDot } = entry;
       const hit = raycastClean(controller);
 
-      if (!hit) {
-        laser.scale.z = 3.2;
-        lineMat.color.setHex(0x94a3b8);
-        hitDot.visible = false;
-        entry.lastHoverKey = null;
-        continue;
-      }
-
-      laser.scale.z = Math.max(0.08, hit.distance);
-      hitDot.position.copy(hit.point);
-      hitDot.visible = true;
-
       let currentHoverKey = null;
+      let handledInteractive = false;
 
-      if (hit.object === spatialHud.screenMesh && spatialHud.group.visible) {
-        const btn = spatialHud.hitTestUV(hit.uv);
-        if (btn) {
-          hoveredHudBtn = btn.id;
-          currentHoverKey = `hud:${btn.id}`;
+      if (hit) {
+        if (hit.object === spatialHud.screenMesh && spatialHud.group.visible) {
+          handledInteractive = true;
+          laser.visible = true;
+          laser.scale.z = Math.max(0.08, hit.distance);
+          hitDot.position.copy(hit.point);
+          hitDot.visible = true;
+          const btn = spatialHud.hitTestUV(hit.uv);
+          if (btn) {
+            hoveredHudBtn = btn.id;
+            currentHoverKey = `hud:${btn.id}`;
+            lineMat.color.setHex(0x10b981);
+            hitDot.material.color.setHex(0x10b981);
+          } else {
+            lineMat.color.setHex(0x94a3b8);
+            hitDot.material.color.setHex(0xe2e8f0);
+          }
+        } else if (hit.object.userData?.interactiveDevice) {
+          handledInteractive = true;
+          laser.visible = true;
+          laser.scale.z = Math.max(0.08, hit.distance);
+          hitDot.position.copy(hit.point);
+          hitDot.visible = true;
+          hoveredDevice = hit.object.userData.interactiveDevice;
+          currentHoverKey = `dev:${hoveredDevice}`;
           lineMat.color.setHex(0x10b981);
           hitDot.material.color.setHex(0x10b981);
-        } else {
-          lineMat.color.setHex(0x94a3b8);
-          hitDot.material.color.setHex(0xe2e8f0);
         }
-      } else if (hit.object.userData?.interactiveDevice) {
-        hoveredDevice = hit.object.userData.interactiveDevice;
-        currentHoverKey = `dev:${hoveredDevice}`;
-        lineMat.color.setHex(0x10b981);
-        hitDot.material.color.setHex(0x10b981);
-      } else if (hit.object.userData?.isTeleportFloor) {
-        teleportMarker.position.set(
-          Math.max(-1.35, Math.min(1.35, hit.point.x)),
-          0.018,
-          Math.max(-1.55, Math.min(1.65, hit.point.z))
-        );
-        teleportMarker.visible = true;
-        currentHoverKey = 'floor';
-        lineMat.color.setHex(0x38bdf8);
-        hitDot.material.color.setHex(0x38bdf8);
-      } else {
-        lineMat.color.setHex(0x64748b);
-        hitDot.material.color.setHex(0x94a3b8);
+      }
+
+      if (!handledInteractive) {
+        // Check parabolic teleport arc when pointing downward/forward
+        extractControllerRay(controller);
+        const arc = rayDir.y < 0.3 ? computeParabolicArc(rayOrigin, rayDir) : null;
+        if (arc?.hitFloor && arc.landingPoint) {
+          laser.visible = false;
+          hitDot.visible = false;
+          renderArcLine(arc.points);
+          teleportMarker.position.set(arc.landingPoint.x, 0.02, arc.landingPoint.z);
+          teleportMarker.visible = true;
+          currentHoverKey = 'floor';
+        } else {
+          laser.visible = true;
+          laser.scale.z = hit ? Math.max(0.08, hit.distance) : 3.0;
+          lineMat.color.setHex(0x64748b);
+          hitDot.visible = Boolean(hit);
+          if (hit) {
+            hitDot.position.copy(hit.point);
+            hitDot.material.color.setHex(0x94a3b8);
+          }
+        }
       }
 
       if (currentHoverKey && currentHoverKey !== 'floor' && currentHoverKey !== entry.lastHoverKey) {

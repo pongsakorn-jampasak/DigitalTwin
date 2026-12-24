@@ -3,11 +3,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { buildRoomArchitecture } from './roomGeometry.js';
 import { buildRoomFurniture } from './furnitureBuilder.js';
 import { buildAppliances } from './appliancesBuilder.js';
+import { createThermalOverlay } from './thermalOverlay.js';
 import { CAMERA_PRESETS, createCameraAnimator } from '../utils/cameraPresets.js';
 
 /**
  * Bootstraps the Three.js WebGLRenderer, Scene, Camera Rig (for WebXR/Cardboard),
- * Dynamic Day/Night Sky & Sun lighting, OrbitControls, and interactive 3D Raycasting.
+ * Dynamic Day/Night Sky & Sun lighting (modulated by curtains!), Thermal Overlay,
+ * OrbitControls, and interactive 3D architecture/appliances.
  */
 export function createDigitalTwinScene(container) {
   const scene = new THREE.Scene();
@@ -71,26 +73,30 @@ export function createDigitalTwinScene(container) {
   sunLight.shadow.bias = -0.001;
   scene.add(sunLight);
 
-  // Subtle fill light from outside windows
   const windowBounceLight = new THREE.PointLight(0x9ecbff, 0.55, 7, 1.5);
   windowBounceLight.position.set(0.95, 1.55, -1.65);
   scene.add(windowBounceLight);
 
-  // Build Room Shell, Furniture, and Controllable Appliances
-  const { skyPaneMat } = buildRoomArchitecture(scene);
+  // Build Room Shell, Furniture, Controllable Appliances & Thermal Overlay
+  const roomArch = buildRoomArchitecture(scene);
   buildRoomFurniture(scene);
   const appliances = buildAppliances(scene);
+  const thermalOverlay = createThermalOverlay(scene);
+
+  // Register curtains & balcony door so hover highlighting works uniformly across all interactive items
+  appliances.registerInteractiveGroup('curtains', roomArch.interactiveEnvironmentGroups.curtains);
+  appliances.registerInteractiveGroup('balconyDoor', roomArch.interactiveEnvironmentGroups.balconyDoor);
 
   /**
-   * Update sky glow, sun angle, and exterior background color based on time-of-day.
+   * Update sky glow, sun angle, and natural window daylight modulated by curtainsOpen.
    */
   const skyColor = new THREE.Color();
   const bgColor = new THREE.Color();
-  function updateTimeOfDayLighting(timeMinutes) {
+  function updateTimeOfDayLighting(timeMinutes, curtainsOpen = false) {
     const h = (((timeMinutes % 1440) + 1440) % 1440) / 60;
-    // Daylight factor 0 (night) .. 1 (noon)
     const dayFactor = Math.max(0, Math.sin(((h - 6) / 12) * Math.PI));
-    const twilight = Math.max(0, 1 - Math.abs(h - 18) / 2.2) + Math.max(0, 1 - Math.abs(h - 6.3) / 1.8);
+    const twilight =
+      Math.max(0, 1 - Math.abs(h - 18) / 2.2) + Math.max(0, 1 - Math.abs(h - 6.3) / 1.8);
 
     if (dayFactor > 0.05) {
       skyColor.setRGB(
@@ -108,17 +114,17 @@ export function createDigitalTwinScene(container) {
       bgColor.setHex(0x090c14);
     }
 
-    skyPaneMat.color.copy(skyColor);
+    roomArch.skyPaneMat.color.copy(skyColor);
     scene.background.copy(bgColor);
 
-    // Sun angle & intensity
+    const curtainBoost = curtainsOpen ? 1.45 : 0.85;
     const sunAngle = ((h - 6) / 12) * Math.PI;
     sunLight.position.set(Math.cos(sunAngle) * 4.5, Math.max(0.8, Math.sin(sunAngle) * 5), -3.2);
-    sunLight.intensity = dayFactor * 1.15;
+    sunLight.intensity = dayFactor * 1.15 * curtainBoost;
     sunLight.color.setHex(twilight > 0.35 ? 0xffb37a : 0xfff7ea);
 
-    hemiLight.intensity = 0.24 + dayFactor * 0.65;
-    windowBounceLight.intensity = 0.1 + dayFactor * 0.6;
+    hemiLight.intensity = 0.24 + dayFactor * (curtainsOpen ? 0.78 : 0.56);
+    windowBounceLight.intensity = 0.1 + dayFactor * (curtainsOpen ? 1.15 : 0.48);
     windowBounceLight.color.copy(skyColor);
   }
 
@@ -140,6 +146,8 @@ export function createDigitalTwinScene(container) {
     controls,
     cameraAnimator,
     appliances,
+    thermalOverlay,
+    updateEnvironment: roomArch.updateEnvironment,
     updateTimeOfDayLighting,
     resize,
     dispose() {

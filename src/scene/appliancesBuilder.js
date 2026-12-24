@@ -428,8 +428,13 @@ export function buildAppliances(scene) {
     if (hoveredDeviceId) setGroupHighlight(hoveredDeviceId, true);
   }
 
+  function registerInteractiveGroup(deviceId, group) {
+    interactiveGroups[deviceId] = group;
+  }
+
   return {
     interactiveGroups,
+    registerInteractiveGroup,
     setHoveredDevice,
     update,
   };

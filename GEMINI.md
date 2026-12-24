@@ -1,45 +1,41 @@
-# GEMINI.md — Project Handover & SDLC Summary
+# GEMINI.md — Project Handover & SDLC Summary (v2)
 
 ## 1. ภาพรวมโปรเจกต์ (Project Overview)
-**Digital Twin Room (Studio Twin 304)** — เว็บแอปพลิเคชัน 3D Digital Twin จำลองห้องจริงของผู้ใช้ด้วย **Vite + Three.js** รองรับการ Deploy บน **GitHub Pages** พร้อมระบบจำลองเซ็นเซอร์อุณหภูมิ/ความชื้น, ระบบตัดสินใจอัตโนมัติ (Automation Engine) และรองรับทั้ง **Web Desktop/Mobile**, **WebXR VR** และ **Cardboard Stereo VR + Gyroscope**
+**Digital Twin Room (Studio Twin 304 — v2)** — เว็บแอปพลิเคชัน 3D Digital Twin จำลองห้องจริงของผู้ใช้ด้วย **Vite + Three.js** รองรับการ Deploy บน **GitHub Pages** พร้อมระบบจำลองเซ็นเซอร์อุณหภูมิ/ความชื้น, ระบบตัดสินใจอัตโนมัติ (Automation Engine), มิเตอร์พลังงาน & คำนวณค่าไฟเรียลไทม์, ภาพความร้อน 3D + เส้นกระแสลม, ผ้าม่าน/ประตูระเบียง/สวิตช์ผนังโต้ตอบได้, เสียง 3D Spatial Audio, Live IoT MQTT/WebSocket Bridge และรองรับทั้ง **Web Desktop (Orbit + WASD + First-Person)**, **WebXR VR (Parabolic Teleport + Comfort Vignette)** และ **Cardboard Stereo VR + Gyroscope**
 
 ## 2. ขั้นตอนการพัฒนาตามมาตรฐาน SDLC
-1. **Requirement Clarification (`get-req`):** วิเคราะห์วิดีโอห้อง 46 วินาที (15 เฟรมครบ 4 มุม) และเก็บข้อกำหนด `2A` (Simulation + Thermal Feedback), `3A` (Auto/Manual + Threshold + Hysteresis), `4A` (WebXR + Cardboard/Gyro + 3D Desktop), `5B` (Vite + Three.js + GitHub Actions)
-2. **Phase 1 — Architecture & UI/UX Design Plan:** ออกแบบระบบ **Architectural Spatial Glass** (Smoked Glass HUD, IBM Plex Sans Thai + JetBrains Mono `tabular-nums`, Semantic Status Accents, Inline SVG Icons) และ Spatial 3D Tablet + Gaze Reticle สำหรับโหมด VR
-3. **Phase 2 — Modular Implementation:** แยกโครงสร้างชัดเจนเป็น `src/core/`, `src/scene/`, `src/vr/`, `src/ui/`, `src/utils/` และ GitHub Actions Workflow ที่ `.github/workflows/deploy.yml`
-4. **Phase 3 — Testing & Verification:**
-   - **Unit & Integration Tests (`Vitest`):** 14/14 tests ผ่านทั้งหมด (`tests/unit/automationEngine.test.js`, `tests/unit/thermalSimulator.test.js`)
-   - **End-to-End UI Tests (`Playwright Headless`):** 6/6 tests ผ่านทั้งหมด (`tests/e2e/digitalTwin.spec.js`) ไม่มี Console Error หรือ Page Error
-   - **Production Build (`Vite`):** Build สำเร็จพร้อม Relative Asset Path (`base: './'`) สำหรับ GitHub Pages
+1. **v1 Foundation:** วิเคราะห์วิดีโอห้อง 46 วินาที, เก็บสเปก (`2A, 3A, 4A, 5B`), ออกแบบ Architectural Spatial Glass UI/UX, พัฒนาและ Deploy บน GitHub Pages
+2. **Locomotion & VR Precision Fix:** เพิ่ม `WASD` + `Q/E` (รองรับคีย์บอร์ดไทย), Auto Eye-Height Calibration (`1.62m`), Head-Directed VR Walking + 30° Snap Turn, Offset-Compensated Teleport, Laser Hit Cursor, Haptics และ Appliance Hover Highlight
+3. **v2 Full 6-Feature Upgrade:**
+   - **Energy & Cost Monitor (`energyCalculator.js`):** กำลังไฟ Watts เรียลไทม์, หน่วยสะสม kWh, ประมาณการค่าไฟบาท/วัน-เดือน (ปรับเรทได้), % ประหยัดไฟจากโหมด AUTO และ Export CSV
+   - **3D Thermal Heatmap & Airflow Overlay (`thermalOverlay.js`):** สนามอุณหภูมิ 28×32 เรียลไทม์ + เส้นกระแสลม 3D จากแอร์, พัดลม 2 ตัว และประตูระเบียง
+   - **Interactive Room Environment (`roomGeometry.js`, `thermalSimulator.js`):** ผ้าม่านสีฟ้า 2 ด้าน (เปิดรับแสงแดด/เพิ่มความร้อนแดด), ประตูระเบียงบานเลื่อน (ระบายอากาศธรรมชาติ), สวิตช์ไฟผนัง และรีโมตแอร์บนผนัง
+   - **3D Spatial Audio (`spatialAudio.js`):** Web Audio API PositionalAudio บนแอร์และพัดลม + เสียงคลิกสวิตช์/รีโมต
+   - **VR Comfort & First-Person (`vrManager.js`, `firstPersonController.js`):** Parabolic Teleport Arc, VR Comfort Vignette Shader, Spatial HUD v2 และโหมดเดินบุคคลที่หนึ่ง (`V`)
+   - **Live IoT Bridge & Scenarios (`iotBridge.js`, `stateStore.js`):** Pure-browser WebSocket JSON & MQTT 3.1.1 over WSS + Mock JSON Injector + ตัวอย่างโค้ด ESP32 + 4 Scenario Presets + บันทึกค่าลง `localStorage`
 
-## 3. โครงสร้างไฟล์หลัก
-- `src/core/stateStore.js` — Reactive State Store (Pub/Sub) ศูนย์กลางซิงก์ Web HUD, 3D Scene และ VR Spatial HUD
-- `src/core/automationEngine.js` — กฎควบคุมอัตโนมัติพร้อม Hysteresis, Auto Night Lights และ Threshold Validation
-- `src/core/thermalSimulator.js` — โมเดลอุณหภูมิภายนอกตามเวลาและ Thermal Feedback จากแอร์/พัดลม
-- `src/scene/roomGeometry.js`, `furnitureBuilder.js`, `appliancesBuilder.js`, `textures.js`, `createScene.js` — ฉาก 3D ห้องจริง, Procedural CanvasTextures, แสงกลางวัน-กลางคืน, และอุปกรณ์ที่คลิกโต้ตอบได้จริง
-- `src/vr/spatialHud.js`, `vrManager.js`, `cardboardManager.js` — แผงควบคุมลอย 3D (1024×640 CanvasTexture), WebXR Controller Raycaster + Floor Teleport, และ Cardboard StereoEffect + Gyroscope + Gaze Dwell (1.2 วิ)
-- `src/ui/styles.css`, `icons.js`, `sparklineChart.js`, `hudController.js` — Web HUD โทน Architectural Spatial Glass รองรับ Mobile Bottom Sheet และคีย์ลัด (`1–4`, `L`, `A`, `F`, `H`)
+## 3. ผลการทดสอบล่าสุด (v2 Verification Results)
+- **Unit & Integration Tests (`npm test` / Vitest):** **31/31 ผ่านทั้งหมด** (5 test suites: `automationEngine`, `thermalSimulator`, `vrLocomotion`, `energyCalculator`, `iotBridge`)
+- **Production Build (`npm run build` / Vite):** Build สำเร็จ (2.06s) พร้อม Relative Asset Path (`base: './'`)
+- **End-to-End UI Tests (`npm run test:e2e` / Playwright Headless):** **9/9 ผ่านทั้งหมด** ไม่มี Console Error หรือ Page Error ครอบคลุมครบทุกฟีเจอร์ v1 & v2
+
+## 4. โครงสร้างไฟล์หลัก
+- `src/core/` — `stateStore.js`, `automationEngine.js`, `thermalSimulator.js`, `energyCalculator.js`, `iotBridge.js`
+- `src/scene/` — `createScene.js`, `roomGeometry.js`, `furnitureBuilder.js`, `appliancesBuilder.js`, `textures.js`, `thermalOverlay.js`, `spatialAudio.js`
+- `src/vr/` — `vrLocomotion.js`, `spatialHud.js`, `vrManager.js`, `cardboardManager.js`
+- `src/utils/` — `cameraPresets.js`, `wasdController.js`, `firstPersonController.js`
+- `src/ui/` — `styles.css`, `icons.js`, `sparklineChart.js`, `hudController.js`
 - `.github/workflows/deploy.yml` — GitHub Actions อัตโนมัติสำหรับรัน Unit Tests, Build และ Deploy ไปยัง GitHub Pages
 
-## 4. คำสั่งรันและทดสอบบน Windows PowerShell
+## 5. คำสั่งรันและทดสอบบน Windows PowerShell
 ```powershell
-# ติดตั้ง Dependencies
 npm install
-
-# รันโหมดพัฒนา (Dev Server)
 npm run dev
-
-# รัน Unit Tests (Vitest)
 npm test
-
-# สร้างไฟล์ Production สำหรับ GitHub Pages
 npm run build
-
-# รัน E2E Tests แบบ Headless (Playwright)
 npm run test:e2e
 ```
 
-## 5. วิธี Deploy ขึ้น GitHub Pages
-1. Push โค้ดขึ้น GitHub Repository ที่ branch `main`
-2. ไปที่ **Repository Settings → Pages → Build and deployment → Source** เลือก **GitHub Actions**
-3. Workflow `.github/workflows/deploy.yml` จะรัน `npm test` → `npm run build` → Deploy โฟลเดอร์ `dist/` ขึ้น GitHub Pages อัตโนมัติ
+## 6. ลิงก์ใช้งานจริง
+- **Live GitHub Pages:** https://pongsakorn-jampasak.github.io/DigitalTwin/
+- **Repository:** https://github.com/pongsakorn-jampasak/DigitalTwin

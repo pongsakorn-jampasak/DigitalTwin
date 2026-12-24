@@ -194,4 +194,83 @@ test.describe('Digital Twin Room 3D & VR E2E', () => {
     }));
     expect(vrAfter.rigZ).toBeLessThan(vrStart.rigZ - 0.08);
   });
+
+  test('supports Thermal View, Curtains/Balcony environment toggles, First-Person walk & Spatial Audio', async ({ page }) => {
+    const errors = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+
+    // Thermal View toggle shows legend without errors
+    await page.click('#btn-thermal-view');
+    await expect(page.locator('#thermal-legend')).toBeVisible();
+    await page.click('#btn-thermal-view');
+    await expect(page.locator('#thermal-legend')).toBeHidden();
+
+    // Curtains & Balcony Door interactive toggles
+    await page.click('#toggle-curtains');
+    await expect(page.locator('#toggle-curtains')).toHaveAttribute('aria-pressed', 'true');
+    await page.click('#toggle-balcony');
+    await expect(page.locator('#toggle-balcony')).toHaveAttribute('aria-pressed', 'true');
+
+    // First-Person mode enter & exit + Spatial Audio toggle
+    await page.click('#btn-first-person');
+    await expect(page.locator('#fp-banner')).toBeVisible();
+    await page.click('#btn-exit-fp');
+    await expect(page.locator('#fp-banner')).toBeHidden();
+
+    await page.click('#btn-audio-toggle');
+    await expect(page.locator('#btn-audio-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('supports Energy meter, Scenarios, CSV export, Live IoT mock injection & localStorage persistence', async ({ page }) => {
+    const errors = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+
+    // Scenario preset "เมษา 38°C" triggers AC & raises live Watts in Energy Meter
+    await page.click('#tab-btn-sensors');
+    await page.click('.scenario-chip[data-scenario="summer"]');
+    await expect(page.locator('#hud-temp')).toHaveText('38.0°C');
+    const wattsHot = await page.evaluate(() => window.__DIGITAL_TWIN__.store.getState().energy.watts);
+    expect(wattsHot).toBeGreaterThan(800);
+
+    // Rate preset 4.2 THB updates daily cost estimate & persists to localStorage
+    await page.click('.rate-chip[data-rate="4.2"]');
+    await expect(page.locator('#input-energy-rate')).toHaveValue('4.2');
+
+    // CSV Export download works cleanly
+    const downloadPromise = page.waitForEvent('download');
+    await page.click('#btn-export-csv');
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toContain('.csv');
+
+    // Scenario "ไม่อยู่ห้อง" turns all devices off & drops watts to base load
+    await page.click('.scenario-chip[data-scenario="away"]');
+    const wattsAway = await page.evaluate(() => window.__DIGITAL_TWIN__.store.getState().energy.watts);
+    expect(wattsAway).toBe(110);
+
+    // Tab 4 Live IoT Mock JSON Injection updates sensor telemetry directly
+    await page.click('#tab-btn-iot');
+    await page.fill('#iot-mock-payload', '{"temperature": 33.4, "humidity": 66}');
+    await page.click('#btn-iot-inject');
+    await expect(page.locator('#hud-temp')).toHaveText('33.4°C');
+    await expect(page.locator('#hud-humidity')).toHaveText('66%');
+
+    // Verify localStorage persistence across reload (energy rate 4.2 persists!)
+    await page.reload();
+    await page.click('#tab-btn-sensors');
+    await expect(page.locator('#input-energy-rate')).toHaveValue('4.2');
+
+    expect(errors).toEqual([]);
+  });
 });

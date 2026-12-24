@@ -4,6 +4,7 @@ import {
   applyClampedRigStep,
   computeEyeHeightOffset,
   computeHeadDirectedDelta,
+  computeParabolicArc,
   computeTeleportRigPosition,
   readThumbstickAxes,
   STANDING_EYE_HEIGHT,
@@ -73,5 +74,17 @@ describe('vrLocomotion', () => {
   it('reads xr-standard thumbstick axes with deadzone filtering', () => {
     expect(readThumbstickAxes({ axes: [0, 0, 0.05, -0.1] })).toEqual({ x: 0, y: 0 });
     expect(readThumbstickAxes({ axes: [0, 0, 0.75, -0.9] })).toEqual({ x: 0.75, y: -0.9 });
+  });
+
+  it('computes parabolic teleport arc landing inside room bounds over furniture', () => {
+    const origin = new THREE.Vector3(0, 1.1, 0.8);
+    const dir = new THREE.Vector3(0, -0.25, -1).normalize();
+    const arc = computeParabolicArc(origin, dir);
+
+    expect(arc.hitFloor).toBe(true);
+    expect(arc.landingPoint).not.toBeNull();
+    expect(arc.landingPoint.z).toBeLessThan(origin.z);
+    expect(arc.landingPoint.z).toBeGreaterThanOrEqual(VR_WALK_BOUNDS.minZ);
+    expect(arc.points.length).toBeGreaterThan(3);
   });
 });
