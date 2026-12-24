@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#101319" />
+    <title>Room Digital Twin — 3D &amp; VR IoT Studio</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Full-bleed 3D WebGL Viewport -->
+      <div id="canvas-host" class="canvas-host" aria-label="3D Digital Twin Room Viewport"></div>
+
+      <!-- 3D Hover Tooltip -->
+      <div id="hover-tooltip" class="hover-tooltip" role="status" aria-live="polite" hidden>
+        <span class="tooltip-dot" id="tooltip-dot"></span>
+        <span class="tooltip-label" id="tooltip-label"></span>
+        <span class="tooltip-hint" id="tooltip-hint">คลิกเพื่อสลับ</span>
+      </div>
+
+      <!-- Cardboard Gaze Dwell Overlay (visible only in Cardboard / Mobile VR mode) -->
+      <div id="cardboard-overlay" class="cardboard-overlay" hidden>
+        <div class="cardboard-reticle cardboard-reticle--left" aria-hidden="true">
+          <svg viewBox="0 0 40 40">
+            <circle class="reticle-track" cx="20" cy="20" r="14" />
+            <circle class="reticle-progress" cx="20" cy="20" r="14" />
+          </svg>
+        </div>
+        <div class="cardboard-reticle cardboard-reticle--right" aria-hidden="true">
+          <svg viewBox="0 0 40 40">
+            <circle class="reticle-track" cx="20" cy="20" r="14" />
+            <circle class="reticle-progress" cx="20" cy="20" r="14" />
+          </svg>
+        </div>
+        <div class="cardboard-topbar">
+          <span class="cardboard-status" id="cardboard-status">โหมด Cardboard VR • จ้องปุ่ม 1.2 วิ เพื่อสั่งงาน</span>
+          <button type="button" id="btn-gyro-permission" class="glass-btn glass-btn--accent" hidden>
+            เปิดใช้ Gyroscope
+          </button>
+          <button type="button" id="btn-exit-cardboard" class="glass-btn glass-btn--danger">
+            ออกจาก VR
+          </button>
+        </div>
+      </div>
+
+      <!-- Top-Left Identity & Live Telemetry Strip -->
+      <header class="telemetry-pill" id="telemetry-pill" aria-label="Room Telemetry Overview">
+        <div class="telemetry-brand">
+          <span class="brand-pulse" id="sim-pulse-dot" title="Simulation status"></span>
+          <div class="brand-text">
+            <h1 class="room-title">Studio Twin 304</h1>
+            <span class="room-subtitle" id="sky-phase-label">บ่าย • แสงธรรมชาติ</span>
+          </div>
+        </div>
+
+        <div class="telemetry-divider" aria-hidden="true"></div>
+
+        <div class="telemetry-metrics">
+          <div class="metric-chip" title="อุณหภูมิห้องปัจจุบัน">
+            <span class="metric-label">TEMP</span>
+            <strong class="metric-value mono" id="hud-temp">28.0°C</strong>
+          </div>
+          <div class="metric-chip" title="ความชื้นสัมพัทธ์">
+            <span class="metric-label">HUMID</span>
+            <strong class="metric-value mono" id="hud-humidity">58%</strong>
+          </div>
+          <div class="metric-chip" title="เวลาจำลอง">
+            <span class="metric-label">TIME</span>
+            <strong class="metric-value mono" id="hud-time">14:00</strong>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          id="btn-mode-pill"
+          class="mode-badge mode-badge--auto"
+          aria-pressed="true"
+          title="สลับโหมดอัตโนมัติ / ควบคุมเอง"
+        >
+          <span class="mode-dot"></span>
+          <span id="mode-pill-text">AUTO</span>
+        </button>
+      </header>
+
+      <!-- Top-Right Action & VR Bar -->
+      <nav class="action-bar" id="action-bar" aria-label="Camera and VR Controls">
+        <div class="camera-group" role="group" aria-label="มุมกล้องลัด">
+          <button type="button" class="icon-pill is-active" data-camera="overview" title="มุมมองทั้งห้อง (1)">
+            ทั้งห้อง
+          </button>
+          <button type="button" class="icon-pill" data-camera="desk" title="โซนโต๊ะทำงาน (2)">
+            โต๊ะทำงาน
+          </button>
+          <button type="button" class="icon-pill" data-camera="bed" title="โซนเตียงและแอร์ (3)">
+            เตียง/แอร์
+          </button>
+          <button type="button" class="icon-pill" data-camera="door" title="มุมประตูและพัดลม (4)">
+            ประตู
+          </button>
+        </div>
+
+        <div class="vr-group">
+          <button type="button" id="btn-webxr" class="action-btn" title="เข้าโหมด WebXR สำหรับแว่น VR">
+            <span class="btn-icon" data-icon="vr"></span>
+            <span class="btn-label" id="webxr-label">WebXR VR</span>
+          </button>
+          <button type="button" id="btn-cardboard" class="action-btn" title="โหมด Cardboard Split-Screen + Gyroscope">
+            <span class="btn-icon" data-icon="cardboard"></span>
+            <span class="btn-label">Cardboard</span>
+          </button>
+          <button
+            type="button"
+            id="btn-toggle-drawer"
+            class="action-btn action-btn--icon-only"
+            aria-expanded="true"
+            aria-controls="control-drawer"
+            title="ซ่อน/แสดงแผงควบคุม (H)"
+          >
+            <span class="btn-icon" data-icon="panel"></span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Toast / System Notification -->
+      <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
+
+      <!-- Right Collapsible Inspector Drawer (Bottom Sheet on Mobile) -->
+      <aside id="control-drawer" class="control-drawer" aria-label="Digital Twin Control Panel">
+        <div class="drawer-handle" id="drawer-handle" aria-hidden="true"></div>
+
+        <div class="drawer-tabs" role="tablist" aria-label="หมวดการควบคุม">
+          <button
+            type="button"
+            class="drawer-tab is-active"
+            role="tab"
+            id="tab-btn-devices"
+            aria-selected="true"
+            aria-controls="panel-devices"
+            data-tab="devices"
+          >
+            <span class="tab-icon" data-icon="sliders"></span>
+            <span>อุปกรณ์</span>
+          </button>
+          <button
+            type="button"
+            class="drawer-tab"
+            role="tab"
+            id="tab-btn-sensors"
+            aria-selected="false"
+            aria-controls="panel-sensors"
+            data-tab="sensors"
+          >
+            <span class="tab-icon" data-icon="thermometer"></span>
+            <span>เซ็นเซอร์</span>
+          </button>
+          <button
+            type="button"
+            class="drawer-tab"
+            role="tab"
+            id="tab-btn-rules"
+            aria-selected="false"
+            aria-controls="panel-rules"
+            data-tab="rules"
+          >
+            <span class="tab-icon" data-icon="cpu"></span>
+            <span>อัตโนมัติ</span>
+          </button>
+        </div>
+
+        <div class="drawer-body">
+          <!-- TAB 1: DEVICES -->
+          <section id="panel-devices" class="tab-panel is-active" role="tabpanel" aria-labelledby="tab-btn-devices">
+            <div class="section-header">
+              <span class="section-title">อุปกรณ์ในห้อง</span>
+              <span class="section-hint" id="control-mode-hint">คลิกโมเดลใน 3D เพื่อสลับได้</span>
+            </div>
+
+            <div class="device-stack">
+              <!-- Main Lights -->
+              <article class="device-card" id="card-lights" data-device="lights">
+                <div class="device-head">
+                  <div class="device-info">
+                    <span class="device-icon device-icon--light" data-icon="bulb"></span>
+                    <div>
+                      <h2 class="device-name">ไฟนีออนเพดาน</h2>
+                      <p class="device-meta" id="status-lights">ปิดอยู่ • 2 หลอด LED</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch-btn"
+                    id="toggle-lights"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="เปิดหรือปิดไฟนีออนเพดาน"
+                  >
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+                <div class="device-subrow">
+                  <label class="sub-label" for="slider-light-dim">ความสว่าง</label>
+                  <input
+                    type="range"
+                    id="slider-light-dim"
+                    class="range-input"
+                    min="20"
+                    max="100"
+                    step="5"
+                    value="100"
+                  />
+                  <span class="mono sub-value" id="val-light-dim">100%</span>
+                </div>
+              </article>
+
+              <!-- Wall AC -->
+              <article class="device-card" id="card-ac" data-device="ac">
+                <div class="device-head">
+                  <div class="device-info">
+                    <span class="device-icon device-icon--ac" data-icon="snowflake"></span>
+                    <div>
+                      <h2 class="device-name">แอร์ติดผนัง</h2>
+                      <p class="device-meta" id="status-ac">ปิดอยู่ • เป้าหมาย 24°C</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch-btn"
+                    id="toggle-ac"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="เปิดหรือปิดแอร์ติดผนัง"
+                  >
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+                <div class="device-subrow">
+                  <span class="sub-label">อุณหภูมิเป้าหมาย</span>
+                  <div class="stepper" role="group" aria-label="ปรับอุณหภูมิแอร์">
+                    <button type="button" class="stepper-btn" id="ac-temp-down" aria-label="ลดอุณหภูมิแอร์">−</button>
+                    <span class="mono stepper-val" id="val-ac-target">24°C</span>
+                    <button type="button" class="stepper-btn" id="ac-temp-up" aria-label="เพิ่มอุณหภูมิแอร์">+</button>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Ceiling Fan -->
+              <article class="device-card" id="card-ceiling-fan" data-device="ceilingFan">
+                <div class="device-head">
+                  <div class="device-info">
+                    <span class="device-icon device-icon--fan" data-icon="fan"></span>
+                    <div>
+                      <h2 class="device-name">พัดลมเพดาน</h2>
+                      <p class="device-meta" id="status-ceiling-fan">ปิดอยู่ • 3 ใบพัด</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch-btn"
+                    id="toggle-ceiling-fan"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="เปิดหรือปิดพัดลมเพดาน"
+                  >
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+                <div class="device-subrow">
+                  <span class="sub-label">ระดับความแรง</span>
+                  <div class="seg-control" id="ceiling-fan-speed" role="group" aria-label="ระดับพัดลมเพดาน">
+                    <button type="button" class="seg-btn is-active" data-speed="0">ปิด</button>
+                    <button type="button" class="seg-btn" data-speed="1">1</button>
+                    <button type="button" class="seg-btn" data-speed="2">2</button>
+                    <button type="button" class="seg-btn" data-speed="3">3</button>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Floor Fan -->
+              <article class="device-card" id="card-floor-fan" data-device="floorFan">
+                <div class="device-head">
+                  <div class="device-info">
+                    <span class="device-icon device-icon--fan" data-icon="wind"></span>
+                    <div>
+                      <h2 class="device-name">พัดลมตั้งพื้น (หน้าประตู)</h2>
+                      <p class="device-meta" id="status-floor-fan">ปิดอยู่ • ส่ายเปิด</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch-btn"
+                    id="toggle-floor-fan"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="เปิดหรือปิดพัดลมตั้งพื้น"
+                  >
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+                <div class="device-subrow">
+                  <div class="seg-control" id="floor-fan-speed" role="group" aria-label="ระดับพัดลมตั้งพื้น">
+                    <button type="button" class="seg-btn is-active" data-speed="0">ปิด</button>
+                    <button type="button" class="seg-btn" data-speed="1">1</button>
+                    <button type="button" class="seg-btn" data-speed="2">2</button>
+                    <button type="button" class="seg-btn" data-speed="3">3</button>
+                  </div>
+                  <button
+                    type="button"
+                    id="btn-floor-oscillate"
+                    class="chip-toggle is-active"
+                    aria-pressed="true"
+                  >
+                    ส่าย
+                  </button>
+                </div>
+              </article>
+            </div>
+
+            <div class="vr-tablet-toggle-row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="toggle-spatial-hud" />
+                <span>แสดงแผงควบคุมลอย 3D ในห้อง (พรีวิวโหมด VR)</span>
+              </label>
+            </div>
+          </section>
+
+          <!-- TAB 2: SENSORS & SIMULATION -->
+          <section id="panel-sensors" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-sensors" hidden>
+            <div class="sim-toolbar">
+              <button type="button" id="btn-sim-play" class="sim-btn is-active" aria-pressed="true">
+                <span class="btn-icon" data-icon="pause" id="sim-play-icon"></span>
+                <span id="sim-play-label">จำลองทำงานอยู่</span>
+              </button>
+              <div class="seg-control seg-control--compact" id="sim-speed-group" role="group" aria-label="ความเร็วการจำลอง">
+                <button type="button" class="seg-btn is-active" data-speed="1">1×</button>
+                <button type="button" class="seg-btn" data-speed="5">5×</button>
+                <button type="button" class="seg-btn" data-speed="20">20×</button>
+              </div>
+            </div>
+
+            <div class="sparkline-card">
+              <div class="sparkline-header">
+                <span class="section-title">แนวโน้มอุณหภูมิห้อง</span>
+                <span class="mono sparkline-now" id="sparkline-now">28.0°C</span>
+              </div>
+              <canvas id="temp-sparkline" width="280" height="72" aria-label="กราฟอุณหภูมิย้อนหลัง"></canvas>
+              <div class="sparkline-legend">
+                <span>ภายนอก: <strong class="mono" id="val-ambient-temp">31.5°C</strong></span>
+                <span>สถานะความร้อน: <strong id="val-thermal-delta">กำลังเย็นลง</strong></span>
+              </div>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="slider-temp">อุณหภูมิเซ็นเซอร์</label>
+                <span class="mono slider-readout" id="val-temp">28.0°C</span>
+              </div>
+              <input
+                type="range"
+                id="slider-temp"
+                class="range-input range-input--thermal"
+                min="15"
+                max="45"
+                step="0.1"
+                value="28.0"
+              />
+              <div class="range-scale mono">
+                <span>15°C</span>
+                <span>24°C</span>
+                <span>30°C</span>
+                <span>45°C</span>
+              </div>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="slider-humidity">ความชื้นสัมพัทธ์</label>
+                <span class="mono slider-readout" id="val-humidity">58%</span>
+              </div>
+              <input
+                type="range"
+                id="slider-humidity"
+                class="range-input"
+                min="20"
+                max="95"
+                step="1"
+                value="58"
+              />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="slider-time">ช่วงเวลาของวัน</label>
+                <span class="mono slider-readout" id="val-time">14:00</span>
+              </div>
+              <input
+                type="range"
+                id="slider-time"
+                class="range-input"
+                min="0"
+                max="1439"
+                step="15"
+                value="840"
+              />
+              <div class="time-presets" role="group" aria-label="ช่วงเวลาลัด">
+                <button type="button" class="preset-chip" data-minutes="420">เช้า 07:00</button>
+                <button type="button" class="preset-chip is-active" data-minutes="840">บ่าย 14:00</button>
+                <button type="button" class="preset-chip" data-minutes="1080">เย็น 18:00</button>
+                <button type="button" class="preset-chip" data-minutes="1320">กลางคืน 22:00</button>
+              </div>
+            </div>
+
+            <label class="checkbox-label">
+              <input type="checkbox" id="toggle-thermal-physics" checked />
+              <span>เปิด Thermal Feedback (แอร์/พัดลมลดอุณหภูมิจริง)</span>
+            </label>
+          </section>
+
+          <!-- TAB 3: AUTOMATION RULES -->
+          <section id="panel-rules" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-rules" hidden>
+            <div class="mode-banner">
+              <div>
+                <h2 class="mode-banner-title">ระบบตัดสินใจอัตโนมัติ</h2>
+                <p class="mode-banner-desc" id="mode-banner-desc">
+                  ระบบจะควบคุมแอร์ พัดลม และไฟตามค่าเซ็นเซอร์และเกณฑ์ที่กำหนด
+                </p>
+              </div>
+              <button
+                type="button"
+                class="switch-btn is-on"
+                id="toggle-auto-mode"
+                role="switch"
+                aria-checked="true"
+                aria-label="เปิดหรือปิดโหมดควบคุมอัตโนมัติ"
+              >
+                <span class="switch-thumb"></span>
+              </button>
+            </div>
+
+            <form id="rules-form" class="rules-form" novalidate>
+              <div class="rule-row">
+                <label for="rule-fan-on">เปิดพัดลมเมื่ออุณหภูมิสูงกว่า (°C)</label>
+                <input type="number" id="rule-fan-on" class="num-input mono" min="16" max="42" step="0.5" value="27" />
+              </div>
+
+              <div class="rule-row">
+                <label for="rule-ac-on">เปิดแอร์เมื่ออุณหภูมิสูงกว่า (°C)</label>
+                <input type="number" id="rule-ac-on" class="num-input mono" min="18" max="44" step="0.5" value="30" />
+              </div>
+
+              <div class="rule-row">
+                <label for="rule-all-off">ปิดแอร์และพัดลมเมื่อต่ำกว่า (°C)</label>
+                <input type="number" id="rule-all-off" class="num-input mono" min="15" max="38" step="0.5" value="24" />
+              </div>
+
+              <div class="rule-row">
+                <label for="rule-hysteresis">Hysteresis กันเปิด-ปิดถี่ (±°C)</label>
+                <input type="number" id="rule-hysteresis" class="num-input mono" min="0" max="3" step="0.1" value="0.5" />
+              </div>
+
+              <label class="checkbox-label">
+                <input type="checkbox" id="rule-auto-night-light" checked />
+                <span>เปิดไฟอัตโนมัติช่วงกลางคืน (18:30 – 06:00)</span>
+              </label>
+
+              <p id="rules-error" class="form-error" role="alert" hidden></p>
+
+              <div class="form-actions">
+                <button type="submit" class="primary-btn" id="btn-save-rules">บันทึกเกณฑ์</button>
+                <button type="button" class="ghost-btn" id="btn-reset-rules">ค่าเริ่มต้น</button>
+              </div>
+            </form>
+
+            <div class="log-section">
+              <div class="section-header">
+                <span class="section-title">บันทึกการตัดสินใจ (Decision Log)</span>
+                <button type="button" class="link-btn" id="btn-clear-log">ล้าง</button>
+              </div>
+              <ul id="decision-log" class="decision-log" aria-live="polite"></ul>
+            </div>
+          </section>
+        </div>
+
+        <footer class="drawer-footer mono">
+          <span>คีย์ลัด: 1–4 มุมกล้อง</span>
+          <span>L ไฟ • A แอร์ • F พัดลม • H ซ่อนแผง</span>
+        </footer>
+      </aside>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
