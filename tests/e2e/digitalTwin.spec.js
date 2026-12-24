@@ -136,4 +136,62 @@ test.describe('Digital Twin Room 3D & VR E2E', () => {
     await expect(page.locator('body')).not.toHaveClass(/is-cardboard-mode/);
     await expect(page.locator('#cardboard-overlay')).toBeHidden();
   });
+
+  test('supports smooth WASD + Q/E camera navigation on desktop and realistic 1.62m standing height in Cardboard VR', async ({ page }) => {
+    await page.goto('/');
+
+    const before = await page.evaluate(() => {
+      const c = window.__DIGITAL_TWIN__.camera.position;
+      return { x: c.x, y: c.y, z: c.z };
+    });
+
+    const waitFrames = () =>
+      page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          )
+      );
+
+    // Hold W to walk forward, A to strafe left (should NOT toggle AC!), Q to lower height
+    await page.keyboard.down('KeyW');
+    await waitFrames();
+    await page.keyboard.up('KeyW');
+
+    await page.keyboard.down('KeyA');
+    await waitFrames();
+    await page.keyboard.up('KeyA');
+
+    await page.keyboard.down('KeyQ');
+    await waitFrames();
+    await page.keyboard.up('KeyQ');
+
+    const after = await page.evaluate(() => {
+      const c = window.__DIGITAL_TWIN__.camera.position;
+      const acOn = window.__DIGITAL_TWIN__.store.getState().devices.ac.on;
+      return { x: c.x, y: c.y, z: c.z, acOn };
+    });
+
+    const movedXZ = Math.hypot(after.x - before.x, after.z - before.z);
+    expect(movedXZ).toBeGreaterThan(0.1);
+    expect(after.y).toBeLessThan(before.y - 0.04);
+    expect(after.acOn).toBe(false);
+
+    // Enter Cardboard VR and verify standing eye height is realistic (1.62m) and WASD walks forward
+    await page.click('#btn-cardboard');
+    const vrStart = await page.evaluate(() => ({
+      eyeY: window.__DIGITAL_TWIN__.camera.position.y,
+      rigZ: window.__DIGITAL_TWIN__.cameraRig.position.z,
+    }));
+    expect(vrStart.eyeY).toBeCloseTo(1.62, 2);
+
+    await page.keyboard.down('KeyW');
+    await waitFrames();
+    await page.keyboard.up('KeyW');
+
+    const vrAfter = await page.evaluate(() => ({
+      rigZ: window.__DIGITAL_TWIN__.cameraRig.position.z,
+    }));
+    expect(vrAfter.rigZ).toBeLessThan(vrStart.rigZ - 0.08);
+  });
 });

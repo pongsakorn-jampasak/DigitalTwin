@@ -6,10 +6,11 @@ import { createSpatialHud } from './vr/spatialHud.js';
 import { createVrManager } from './vr/vrManager.js';
 import { createCardboardManager } from './vr/cardboardManager.js';
 import { createHudController } from './ui/hudController.js';
+import { createWasdController } from './utils/wasdController.js';
 
 /**
  * Application Bootstrap: connects Reactive StateStore, Three.js Scene,
- * Desktop 3D Pointer Interaction, WebXR VR, Cardboard Gaze VR, and Web HUD.
+ * Desktop WASD + 3D Pointer Interaction, WebXR VR, Cardboard Gaze VR, and Web HUD.
  */
 function initApp() {
   const canvasHost = document.getElementById('canvas-host');
@@ -20,7 +21,23 @@ function initApp() {
 
   const store = createStateStore();
   const twin = createDigitalTwinScene(canvasHost);
-  const spatialHud = createSpatialHud(twin.scene, store);
+
+  let vrManager;
+  let cardboardManager;
+
+  const spatialHud = createSpatialHud(twin.scene, store, {
+    onAdjustHeight: (delta) => {
+      if (vrManager?.isActive()) vrManager.adjustHeight(delta);
+      else if (cardboardManager?.isActive()) cardboardManager.adjustHeight(delta);
+    },
+  });
+
+  const wasdController = createWasdController({
+    camera: twin.camera,
+    controls: twin.controls,
+    cameraAnimator: twin.cameraAnimator,
+    isDisabled: () => Boolean(vrManager?.isActive() || cardboardManager?.isActive()),
+  });
 
   function activateDevice(deviceId) {
     switch (deviceId) {
@@ -50,9 +67,6 @@ function initApp() {
     }
   }
 
-  let vrManager;
-  let cardboardManager;
-
   const hud = createHudController({
     store,
     onCameraPreset: (preset) => twin.cameraAnimator.flyTo(preset),
@@ -74,6 +88,7 @@ function initApp() {
     spatialHud,
     store,
     onDeviceActivate: activateDevice,
+    onDeviceHover: (deviceId) => twin.appliances.setHoveredDevice(deviceId),
     onNotify: (msg, variant) => hud.showToast(msg, variant),
   });
 
@@ -85,7 +100,9 @@ function initApp() {
     controls: twin.controls,
     spatialHud,
     store,
+    wasdController,
     onDeviceActivate: activateDevice,
+    onDeviceHover: (deviceId) => twin.appliances.setHoveredDevice(deviceId),
     onNotify: (msg, variant) => hud.showToast(msg, variant),
   });
 
@@ -99,7 +116,7 @@ function initApp() {
   });
 
   // ------------------------------------------------------------------
-  // Desktop 3D Raycasting (Hover Tooltip + Direct Click on Appliances & Spatial HUD)
+  // Desktop 3D Raycasting (Hover Tooltip + Highlight + Direct Click)
   // ------------------------------------------------------------------
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
@@ -151,31 +168,49 @@ function initApp() {
     pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
   }
 
+  function raycastDesktop() {
+    raycaster.setFromCamera(pointer, twin.camera);
+    const hits = raycaster.intersectObjects(twin.scene.children, true);
+    for (const hit of hits) {
+      const obj = hit.object;
+      if (!obj.visible || obj.userData?.ignoreRaycast || obj.isPoints || obj.isLine) continue;
+      let hiddenAncestor = false;
+      let p = obj.parent;
+      while (p) {
+        if (!p.visible) {
+          hiddenAncestor = true;
+          break;
+        }
+        p = p.parent;
+      }
+      if (hiddenAncestor) continue;
+      return hit;
+    }
+    return null;
+  }
+
   twin.renderer.domElement.addEventListener('pointermove', (e) => {
     if (cardboardManager.isActive() || vrManager.isActive()) {
       tooltipEl.hidden = true;
       return;
     }
     updatePointerCoords(e);
-    raycaster.setFromCamera(pointer, twin.camera);
-    const hits = raycaster.intersectObjects(twin.scene.children, true);
+    const hit = raycastDesktop();
 
     let foundDevice = null;
     let hoveredSpatialBtn = null;
 
-    for (const hit of hits) {
+    if (hit) {
       if (hit.object === spatialHud.screenMesh && spatialHud.group.visible) {
         const btn = spatialHud.hitTestUV(hit.uv);
         if (btn) hoveredSpatialBtn = btn.id;
-        break;
-      }
-      if (hit.object.userData?.interactiveDevice) {
+      } else if (hit.object.userData?.interactiveDevice) {
         foundDevice = hit.object.userData.interactiveDevice;
-        break;
       }
     }
 
     spatialHud.setHovered(hoveredSpatialBtn);
+    twin.appliances.setHoveredDevice(foundDevice);
 
     if (foundDevice) {
       const info = getDeviceTooltipInfo(foundDevice, store.getState());
@@ -205,19 +240,16 @@ function initApp() {
     if (moveDist > 6) return; // Ignore orbit drags
 
     updatePointerCoords(e);
-    raycaster.setFromCamera(pointer, twin.camera);
-    const hits = raycaster.intersectObjects(twin.scene.children, true);
+    const hit = raycastDesktop();
+    if (!hit) return;
 
-    for (const hit of hits) {
-      if (hit.object === spatialHud.screenMesh && spatialHud.group.visible) {
-        const btn = spatialHud.hitTestUV(hit.uv);
-        if (btn) spatialHud.triggerAction(btn.id);
-        return;
-      }
-      if (hit.object.userData?.interactiveDevice) {
-        activateDevice(hit.object.userData.interactiveDevice);
-        return;
-      }
+    if (hit.object === spatialHud.screenMesh && spatialHud.group.visible) {
+      const btn = spatialHud.hitTestUV(hit.uv);
+      if (btn) spatialHud.triggerAction(btn.id);
+      return;
+    }
+    if (hit.object.userData?.interactiveDevice) {
+      activateDevice(hit.object.userData.interactiveDevice);
     }
   });
 
@@ -234,7 +266,11 @@ function initApp() {
   });
 
   // Expose debug handle for automated E2E inspection without polluting app logic
-  window.__DIGITAL_TWIN__ = { store };
+  window.__DIGITAL_TWIN__ = {
+    store,
+    camera: twin.camera,
+    cameraRig: twin.cameraRig,
+  };
 
   // ------------------------------------------------------------------
   // Main WebXR-Compatible Animation Loop
@@ -257,11 +293,12 @@ function initApp() {
     twin.appliances.update(state, dt);
 
     if (vrManager.isActive()) {
-      vrManager.update();
+      vrManager.update(dt);
       twin.renderer.render(twin.scene, twin.camera);
     } else if (cardboardManager.isActive()) {
       cardboardManager.updateAndRender(dt);
     } else {
+      wasdController.update(dt);
       twin.cameraAnimator.update(dt);
       twin.controls.update();
       twin.renderer.render(twin.scene, twin.camera);

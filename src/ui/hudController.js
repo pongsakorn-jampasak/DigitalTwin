@@ -244,10 +244,12 @@ export function createHudController({
   els.btnClearLog?.addEventListener('click', () => store.clearLogs());
 
   // ------------------------------------------------------------------
-  // Keyboard Shortcuts (1–4 Camera, L Lights, A AC, F Fans, H Toggle HUD)
+  // Keyboard Shortcuts (1–4 Camera, L Lights, C AC, F Fans, H Toggle HUD)
+  // Note: WASD & Q/E are reserved for smooth 3D camera navigation (wasdController.js)
   // ------------------------------------------------------------------
   window.addEventListener('keydown', (e) => {
     if (e.target.matches('input, textarea, select')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const key = e.key.toLowerCase();
     if (key === '1') {
       store.setActiveCamera('overview');
@@ -263,7 +265,7 @@ export function createHudController({
       onCameraPreset?.('door');
     } else if (key === 'l') {
       store.toggleLights();
-    } else if (key === 'a') {
+    } else if (key === 'c') {
       store.toggleAc();
     } else if (key === 'f') {
       store.toggleAllFans();

@@ -4,7 +4,7 @@ import { formatTimeMinutes } from '../core/automationEngine.js';
 /**
  * Diegetic 3D Floating Control Tablet ("Spatial HUD") for WebXR & Cardboard VR.
  * Renders a crisp 1024x640 Architectural Spatial Glass dashboard onto a CanvasTexture
- * with UV-mapped large hit targets usable via WebXR laser, Cardboard gaze, or desktop click.
+ * with UV-mapped large hit targets, click-flash reaction, and summon-in-front positioning.
  */
 
 const CANVAS_W = 1024;
@@ -16,9 +16,11 @@ const BUTTONS = [
   { id: 'ac', label: 'แอร์ติดผนัง', x: 284, y: 205, w: 222, h: 175 },
   { id: 'ceilingFan', label: 'พัดลมเพดาน', x: 524, y: 205, w: 222, h: 175 },
   { id: 'floorFan', label: 'พัดลมตั้งพื้น', x: 764, y: 205, w: 216, h: 175 },
-  { id: 'tempDown', label: '− 1°C', x: 44, y: 420, w: 210, h: 105 },
-  { id: 'tempUp', label: '+ 1°C', x: 274, y: 420, w: 210, h: 105 },
-  { id: 'cycleTime', label: 'สลับช่วงเวลา', x: 504, y: 420, w: 476, h: 105 },
+  { id: 'tempDown', label: '− 1°C', x: 44, y: 416, w: 180, h: 108 },
+  { id: 'tempUp', label: '+ 1°C', x: 242, y: 416, w: 180, h: 108 },
+  { id: 'cycleTime', label: 'สลับช่วงเวลา', x: 440, y: 416, w: 270, h: 108 },
+  { id: 'heightDown', label: 'ต่ำลง', x: 728, y: 416, w: 118, h: 108 },
+  { id: 'heightUp', label: 'สูงขึ้น', x: 862, y: 416, w: 118, h: 108 },
 ];
 
 function drawRoundedRect(ctx, x, y, w, h, r) {
@@ -35,7 +37,7 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-export function createSpatialHud(scene, store) {
+export function createSpatialHud(scene, store, { onAdjustHeight } = {}) {
   const canvas = document.createElement('canvas');
   canvas.width = CANVAS_W;
   canvas.height = CANVAS_H;
@@ -47,13 +49,13 @@ export function createSpatialHud(scene, store) {
 
   const group = new THREE.Group();
   group.name = 'SpatialHudTablet';
-  group.position.set(0.02, 1.38, -0.35);
-  group.rotation.x = -0.06;
+  group.position.set(0.02, 1.46, -0.35);
+  group.rotation.x = -0.05;
   group.visible = false;
 
-  // Sleek frosted glass backing bezel
+  // Sleek frosted glass backing bezel — blocks rays from falling through to the floor!
   const bezel = new THREE.Mesh(
-    new THREE.BoxGeometry(0.92, 0.58, 0.014),
+    new THREE.BoxGeometry(0.92, 0.58, 0.016),
     new THREE.MeshStandardMaterial({
       color: 0x0e121a,
       roughness: 0.25,
@@ -61,6 +63,7 @@ export function createSpatialHud(scene, store) {
     })
   );
   bezel.position.z = -0.01;
+  bezel.userData.isSpatialHudBlocker = true;
   group.add(bezel);
 
   // Interactive screen plane
@@ -74,7 +77,32 @@ export function createSpatialHud(scene, store) {
   scene.add(group);
 
   let hoveredButtonId = null;
+  let flashedButtonId = null;
+  let flashTimer = null;
   let lastRenderSignature = '';
+
+  const tmpPos = new THREE.Vector3();
+  const tmpDir = new THREE.Vector3();
+
+  /**
+   * Place the floating tablet cleanly in front of the user's live head pose
+   * at a comfortable chest-to-eye reading height, clamped safely inside the room.
+   */
+  function placeInFrontOf(viewerCamera, distance = 1.15) {
+    viewerCamera.getWorldPosition(tmpPos);
+    viewerCamera.getWorldDirection(tmpDir);
+    // Horizontal forward vector so tablet always stays upright and level
+    tmpDir.y = 0;
+    if (tmpDir.lengthSq() < 1e-4) tmpDir.set(0, 0, -1);
+    tmpDir.normalize();
+
+    const targetX = Math.max(-1.25, Math.min(1.25, tmpPos.x + tmpDir.x * distance));
+    const targetZ = Math.max(-1.45, Math.min(1.45, tmpPos.z + tmpDir.z * distance));
+    const targetY = Math.max(1.1, Math.min(1.95, tmpPos.y - 0.14));
+
+    group.position.set(targetX, targetY, targetZ);
+    group.lookAt(tmpPos.x, targetY + 0.06, tmpPos.z);
+  }
 
   function hitTestUV(uv) {
     if (!uv) return null;
@@ -88,8 +116,19 @@ export function createSpatialHud(scene, store) {
     return null;
   }
 
+  function flashButton(buttonId) {
+    flashedButtonId = buttonId;
+    if (flashTimer) window.clearTimeout(flashTimer);
+    render(store.getState());
+    flashTimer = window.setTimeout(() => {
+      flashedButtonId = null;
+      render(store.getState());
+    }, 200);
+  }
+
   function triggerAction(buttonId) {
     const state = store.getState();
+    flashButton(buttonId);
     switch (buttonId) {
       case 'mode':
         store.toggleMode();
@@ -119,6 +158,12 @@ export function createSpatialHud(scene, store) {
         store.setTimeMinutes(next);
         break;
       }
+      case 'heightDown':
+        onAdjustHeight?.(-0.15);
+        break;
+      case 'heightUp':
+        onAdjustHeight?.(0.15);
+        break;
       default:
         break;
     }
@@ -133,6 +178,7 @@ export function createSpatialHud(scene, store) {
       mode,
       d: devices,
       hov: hoveredButtonId,
+      fl: flashedButtonId,
     });
     if (sig === lastRenderSignature) return;
     lastRenderSignature = sig;
@@ -172,6 +218,7 @@ export function createSpatialHud(scene, store) {
     // Draw all interactive buttons
     for (const btn of BUTTONS) {
       const isHovered = hoveredButtonId === btn.id;
+      const isFlashed = flashedButtonId === btn.id;
       let isActive = false;
       let accent = '#38bdf8';
       let subText = '';
@@ -198,26 +245,33 @@ export function createSpatialHud(scene, store) {
         subText = isActive ? `เบอร์ ${devices.floorFan.speed}` : 'ปิดอยู่';
       } else if (btn.id === 'tempDown' || btn.id === 'tempUp') {
         accent = '#94a3b8';
-        subText = 'ปรับอุณหภูมิจำลอง';
+        subText = 'อุณหภูมิ';
       } else if (btn.id === 'cycleTime') {
         accent = '#f59e0b';
-        subText = `เวลาปัจจุบัน ${formatTimeMinutes(sensors.timeMinutes)}`;
+        subText = `เวลา ${formatTimeMinutes(sensors.timeMinutes)}`;
+      } else if (btn.id === 'heightDown' || btn.id === 'heightUp') {
+        accent = '#38bdf8';
+        subText = 'ความสูง';
       }
 
       drawRoundedRect(ctx, btn.x, btn.y, btn.w, btn.h, 18);
-      ctx.fillStyle = isHovered
-        ? 'rgba(56, 189, 248, 0.24)'
-        : isActive
-          ? 'rgba(255, 255, 255, 0.11)'
-          : 'rgba(255, 255, 255, 0.045)';
+      ctx.fillStyle = isFlashed
+        ? 'rgba(56, 189, 248, 0.55)'
+        : isHovered
+          ? 'rgba(56, 189, 248, 0.26)'
+          : isActive
+            ? 'rgba(255, 255, 255, 0.11)'
+            : 'rgba(255, 255, 255, 0.045)';
       ctx.fill();
 
-      ctx.strokeStyle = isHovered
+      ctx.strokeStyle = isFlashed
         ? '#ffffff'
-        : isActive
-          ? accent
-          : 'rgba(255, 255, 255, 0.12)';
-      ctx.lineWidth = isHovered ? 4 : 2.5;
+        : isHovered
+          ? '#ffffff'
+          : isActive
+            ? accent
+            : 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = isHovered || isFlashed ? 4.5 : 2.5;
       ctx.stroke();
 
       if (btn.id === 'mode') {
@@ -241,11 +295,11 @@ export function createSpatialHud(scene, store) {
         ctx.font = '500 22px "IBM Plex Sans Thai", sans-serif';
         ctx.fillText(subText, btn.x + 24, btn.y + 142);
       } else {
-        // Bottom simulation row
+        // Bottom simulation + height row
         ctx.fillStyle = '#f8fafc';
-        ctx.font = '600 28px "IBM Plex Sans Thai", sans-serif';
+        ctx.font = '600 25px "IBM Plex Sans Thai", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(btn.label, btn.x + btn.w / 2, btn.y + 52);
+        ctx.fillText(btn.label, btn.x + btn.w / 2, btn.y + 50);
 
         ctx.fillStyle = '#9aa3b2';
         ctx.font = '400 18px "IBM Plex Sans Thai", sans-serif';
@@ -254,13 +308,13 @@ export function createSpatialHud(scene, store) {
     }
 
     // Footer hint
-    ctx.fillStyle = '#64748b';
-    ctx.font = '400 20px "IBM Plex Sans Thai", sans-serif';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '400 19px "IBM Plex Sans Thai", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
-      'ชี้ที่ปุ่มบนแผงนี้หรือชี้ที่ แอร์ / พัดลม / ไฟ ในห้องเพื่อสลับ • ชี้ที่พื้นเพื่อเดิน (Teleport)',
+      'จอยซ้าย: เดินตามทิศมอง • จอยขวา: หมุน • Trigger: กด/Teleport • Grip: เรียกแผงมาข้างหน้า',
       CANVAS_W / 2,
-      592
+      590
     );
 
     texture.needsUpdate = true;
@@ -269,6 +323,7 @@ export function createSpatialHud(scene, store) {
   return {
     group,
     screenMesh,
+    bezel,
     setVisible(v) {
       group.visible = Boolean(v);
     },
@@ -278,6 +333,7 @@ export function createSpatialHud(scene, store) {
         render(store.getState());
       }
     },
+    placeInFrontOf,
     hitTestUV,
     triggerAction,
     render,

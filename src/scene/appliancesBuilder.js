@@ -166,6 +166,7 @@ export function buildAppliances(scene) {
     blending: THREE.AdditiveBlending,
   });
   const acAirParticles = new THREE.Points(airGeo, airMat);
+  acAirParticles.userData.ignoreRaycast = true;
   acGroup.add(acAirParticles);
 
   tagInteractive(acGroup, 'ac', 'แอร์ติดผนัง');
@@ -396,8 +397,40 @@ export function buildAppliances(scene) {
     }
   }
 
+  // Hover highlight state (gives instant visual reaction in Desktop, WebXR laser & Cardboard gaze)
+  let hoveredDeviceId = null;
+  const hoverHighlightColor = new THREE.Color(0x38bdf8);
+
+  function setGroupHighlight(deviceId, active) {
+    const grp = interactiveGroups[deviceId];
+    if (!grp) return;
+    grp.traverse((obj) => {
+      if (!obj.isMesh || !obj.material || obj.material === tubeMat || obj.material === acLedMat) return;
+      if (!('emissive' in obj.material)) return;
+      if (active) {
+        if (!obj.userData._origEmissive) {
+          obj.userData._origEmissive = obj.material.emissive.clone();
+          obj.userData._origEmissiveIntensity = obj.material.emissiveIntensity;
+        }
+        obj.material.emissive.copy(hoverHighlightColor);
+        obj.material.emissiveIntensity = 0.28;
+      } else if (obj.userData._origEmissive) {
+        obj.material.emissive.copy(obj.userData._origEmissive);
+        obj.material.emissiveIntensity = obj.userData._origEmissiveIntensity;
+      }
+    });
+  }
+
+  function setHoveredDevice(deviceId) {
+    if (hoveredDeviceId === deviceId) return;
+    if (hoveredDeviceId) setGroupHighlight(hoveredDeviceId, false);
+    hoveredDeviceId = deviceId;
+    if (hoveredDeviceId) setGroupHighlight(hoveredDeviceId, true);
+  }
+
   return {
     interactiveGroups,
+    setHoveredDevice,
     update,
   };
 }

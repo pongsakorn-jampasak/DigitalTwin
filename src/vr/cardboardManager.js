@@ -1,14 +1,22 @@
 import * as THREE from 'three';
 import { StereoEffect } from 'three/examples/jsm/effects/StereoEffect.js';
+import {
+  applyClampedRigStep,
+  clampToRoomWalkBounds,
+  computeHeadDirectedDelta,
+  STANDING_EYE_HEIGHT,
+} from './vrLocomotion.js';
 
 /**
  * Mobile Cardboard Split-Screen VR + DeviceOrientation Gyroscope + Gaze Dwell Reticle.
- * Allows any smartphone (iOS / Android) or desktop user to experience Stereo VR
- * and control devices completely hands-free by gazing at targets for 1.2s.
+ * Features:
+ * - Realistic standing eye height (1.62m) with adjustable height from Spatial HUD
+ * - Gaze Dwell (1.2s) triggers Spatial HUD buttons, 3D Appliances (with highlight), AND Floor Teleport!
+ * - Also supports WASD head-directed walking when a keyboard is connected
  */
 
-const DWELL_DURATION = 1.2; // seconds to trigger a gazed target
-const RING_CIRCUMFERENCE = 2 * Math.PI * 14; // matches r=14 in index.html SVG
+const DWELL_DURATION = 1.2;
+const RING_CIRCUMFERENCE = 2 * Math.PI * 14;
 
 export function createCardboardManager({
   renderer,
@@ -18,7 +26,9 @@ export function createCardboardManager({
   controls,
   spatialHud,
   store,
+  wasdController,
   onDeviceActivate,
+  onDeviceHover,
   onNotify,
 }) {
   const stereoEffect = new StereoEffect(renderer);
@@ -30,13 +40,31 @@ export function createCardboardManager({
   const statusEl = document.getElementById('cardboard-status');
   const progressCircles = Array.from(document.querySelectorAll('.reticle-progress'));
 
+  // 3D Floor teleport ring for Cardboard Gaze-to-Walk
+  const gazeFloorRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.13, 0.2, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+    })
+  );
+  gazeFloorRing.rotation.x = -Math.PI / 2;
+  gazeFloorRing.position.y = 0.018;
+  gazeFloorRing.visible = false;
+  gazeFloorRing.userData.ignoreRaycast = true;
+  scene.add(gazeFloorRing);
+
   let active = false;
   let gyroListening = false;
+  let eyeHeight = STANDING_EYE_HEIGHT;
+
   const savedCameraPos = new THREE.Vector3();
   const savedTarget = new THREE.Vector3();
   const savedCameraQuat = new THREE.Quaternion();
 
-  // Gyroscope orientation math
+  // Standard Three.js DeviceOrientation quaternion conversion
   const zee = new THREE.Vector3(0, 0, 1);
   const euler = new THREE.Euler();
   const q0 = new THREE.Quaternion();
@@ -52,9 +80,12 @@ export function createCardboardManager({
   // Gaze dwell state
   const raycaster = new THREE.Raycaster();
   const centerNDC = new THREE.Vector2(0, 0);
+  const worldPos = new THREE.Vector3();
+  const worldDir = new THREE.Vector3();
   let gazeTargetKey = null;
   let gazeElapsed = 0;
   let gazeCooldown = 0;
+  let lastHoveredDevice = null;
 
   function onDeviceOrientation(event) {
     if (event.alpha === null && event.beta === null && event.gamma === null) return;
@@ -121,6 +152,34 @@ export function createCardboardManager({
     }
   }
 
+  function adjustHeight(deltaMeters) {
+    eyeHeight = Math.max(1.0, Math.min(2.15, eyeHeight + deltaMeters));
+    if (active) {
+      camera.position.y = eyeHeight;
+    }
+  }
+
+  function raycastCleanFromCenter() {
+    raycaster.setFromCamera(centerNDC, camera);
+    const rawHits = raycaster.intersectObjects(scene.children, true);
+    for (const hit of rawHits) {
+      const obj = hit.object;
+      if (!obj.visible || obj.userData?.ignoreRaycast || obj.isPoints || obj.isLine) continue;
+      let hiddenAncestor = false;
+      let p = obj.parent;
+      while (p) {
+        if (!p.visible) {
+          hiddenAncestor = true;
+          break;
+        }
+        p = p.parent;
+      }
+      if (hiddenAncestor) continue;
+      return hit;
+    }
+    return null;
+  }
+
   function enter() {
     if (active) return;
     active = true;
@@ -130,20 +189,23 @@ export function createCardboardManager({
     savedCameraQuat.copy(camera.quaternion);
 
     controls.enabled = false;
-    cameraRig.position.set(0.02, 0, 0.85);
-    camera.position.set(0, 1.48, 0);
+    eyeHeight = STANDING_EYE_HEIGHT;
+    cameraRig.position.set(0.05, 0, 0.85);
+    cameraRig.rotation.set(0, 0, 0);
+    camera.position.set(0, eyeHeight, 0);
     dragYaw = 0;
     dragPitch = -0.05;
     latestOrientation = null;
 
     spatialHud.setVisible(true);
+    spatialHud.group.position.set(0.05, eyeHeight - 0.14, -0.32);
+    spatialHud.group.rotation.set(-0.04, 0, 0);
     stereoEffect.setSize(window.innerWidth, window.innerHeight);
 
     document.body.classList.add('is-cardboard-mode');
     if (overlay) overlay.hidden = false;
     setReticleProgress(0);
 
-    // Check if mobile iOS requires explicit gesture permission
     const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     if (
       isTouchDevice &&
@@ -175,8 +237,12 @@ export function createCardboardManager({
 
     document.body.classList.remove('is-cardboard-mode');
     if (overlay) overlay.hidden = true;
+    gazeFloorRing.visible = false;
+    onDeviceHover?.(null);
+    lastHoveredDevice = null;
 
     cameraRig.position.set(0, 0, 0);
+    cameraRig.rotation.set(0, 0, 0);
     camera.position.copy(savedCameraPos);
     camera.quaternion.copy(savedCameraQuat);
     controls.target.copy(savedTarget);
@@ -201,7 +267,7 @@ export function createCardboardManager({
   function updateAndRender(dt) {
     if (!active) return false;
 
-    // Update head orientation from Gyroscope or Drag fallback
+    // 1. Update head orientation from Gyroscope or Drag fallback
     if (latestOrientation) {
       const orientAngle = THREE.MathUtils.degToRad(window.screen?.orientation?.angle || 0);
       euler.set(latestOrientation.beta, latestOrientation.alpha, -latestOrientation.gamma, 'YXZ');
@@ -213,19 +279,35 @@ export function createCardboardManager({
       camera.quaternion.setFromEuler(euler);
     }
 
-    // Gaze Dwell Raycasting
+    // 2. Allow WASD head-directed walking inside Cardboard mode too
+    if (wasdController) {
+      const input = wasdController.getMovementInput({ consumeTaps: true });
+      if (input.moveForward !== 0 || input.moveRight !== 0) {
+        camera.getWorldPosition(worldPos);
+        camera.getWorldDirection(worldDir);
+        const speed = input.sprint ? 2.4 : 1.55;
+        const { dx, dz } = computeHeadDirectedDelta(worldDir, input, speed, dt);
+        applyClampedRigStep(cameraRig, worldPos, dx, dz);
+      }
+      if (input.moveUp !== 0) {
+        adjustHeight(input.moveUp * 0.9 * dt);
+      }
+    }
+
+    // 3. Gaze Dwell Raycasting (Spatial HUD + 3D Appliances + Floor Teleport)
     if (gazeCooldown > 0) {
       gazeCooldown = Math.max(0, gazeCooldown - dt);
     }
 
-    raycaster.setFromCamera(centerNDC, camera);
-    const hits = raycaster.intersectObjects(scene.children, true);
+    const hit = raycastCleanFromCenter();
+    gazeFloorRing.visible = false;
 
     let hitKey = null;
     let hitLabel = null;
+    let hoveredDevice = null;
     let onTrigger = null;
 
-    for (const hit of hits) {
+    if (hit) {
       if (hit.object === spatialHud.screenMesh && spatialHud.group.visible) {
         const btn = spatialHud.hitTestUV(hit.uv);
         if (btn) {
@@ -236,24 +318,46 @@ export function createCardboardManager({
         } else {
           spatialHud.setHovered(null);
         }
-        break;
-      }
-      if (hit.object.userData?.interactiveDevice) {
+      } else if (hit.object.userData?.isSpatialHudBlocker) {
+        spatialHud.setHovered(null);
+      } else if (hit.object.userData?.interactiveDevice) {
         const dev = hit.object.userData.interactiveDevice;
+        hoveredDevice = dev;
         hitKey = `dev:${dev}`;
         hitLabel = hit.object.userData.deviceLabel || dev;
         onTrigger = () => onDeviceActivate(dev);
         spatialHud.setHovered(null);
-        break;
+      } else if (hit.object.userData?.isTeleportFloor && hit.distance > 0.65) {
+        const clamped = clampToRoomWalkBounds(hit.point.x, hit.point.z);
+        gazeFloorRing.position.set(clamped.x, 0.018, clamped.z);
+        gazeFloorRing.visible = true;
+        // Bucket target key to 0.45m grid so minor head micro-jitter doesn't reset dwell
+        hitKey = `floor:${Math.round(clamped.x * 2)}:${Math.round(clamped.z * 2)}`;
+        hitLabel = 'เดินไปจุดนี้';
+        onTrigger = () => {
+          cameraRig.position.x = clamped.x;
+          cameraRig.position.z = clamped.z;
+        };
+        spatialHud.setHovered(null);
+      } else {
+        spatialHud.setHovered(null);
       }
+    } else {
+      spatialHud.setHovered(null);
+    }
+
+    if (hoveredDevice !== lastHoveredDevice) {
+      lastHoveredDevice = hoveredDevice;
+      onDeviceHover?.(hoveredDevice);
     }
 
     if (!hitKey) {
-      spatialHud.setHovered(null);
       gazeTargetKey = null;
       gazeElapsed = 0;
       setReticleProgress(0);
-      if (statusEl) statusEl.textContent = 'โหมด Cardboard VR • จ้องปุ่มหรืออุปกรณ์ 1.2 วิ เพื่อสั่งงาน';
+      if (statusEl) {
+        statusEl.textContent = 'Cardboard VR • จ้อง 1.2 วิ เพื่อกด/เดิน';
+      }
     } else if (gazeCooldown === 0) {
       if (hitKey === gazeTargetKey) {
         gazeElapsed += dt;
@@ -283,6 +387,7 @@ export function createCardboardManager({
   return {
     enter,
     exit,
+    adjustHeight,
     toggle() {
       if (active) exit();
       else enter();
